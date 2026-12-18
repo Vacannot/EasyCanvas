@@ -1,0 +1,12 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "canvas-app",
+      "runtimeExecutable": "python",
+      "runtimeArgs": ["canvas-app/app.py", "--no-browser", "--no-sync"],
+      "port": 8765,
+      "url": "http://127.0.0.1:8765"
+    }
+  ]
+}

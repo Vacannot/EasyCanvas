@@ -1,0 +1,25 @@
+# secrets: never commit a Canvas token or API keys
+.env
+.env.*
+!.env.example
+*.canvas_token
+.canvas_token
+
+# local data: the app's cache and downloaded files
+data/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# the old project, kept outside git until it's sorted
+previous-work/
+
+# editor and OS files
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+.claude/settings.local.json
