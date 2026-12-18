@@ -1,0 +1,226 @@
+"use strict";
+// tasks.js: The course list on the left, Upcoming, and the task page.
+
+// ---------- sidebar ----------
+function renderCourses(activeId) {
+  const nav = document.getElementById("courses");
+  const link = (c) => el("a", { href: `#/course/${c.id}`, class: c.id === activeId ? "active" : null,
+                                title: c.error ? `Last sync failed: ${c.error}` : c.name },
+    el("span", {}, c.name, c.error ? el("span", { class: "error" }, " ⚠") : null),
+    el("span", { class: "count" }, c.open_count || ""));
+  const current = state.courses.filter((c) => !c.finished && !hiddenCourse(c.id));
+  const finished = state.courses.filter((c) => c.finished && !hiddenCourse(c.id));
+  const hidden = state.courses.filter((c) => hiddenCourse(c.id));
+  const fold = (title, list) => list.length
+    ? el("details", { open: list.some((c) => c.id === activeId) }, el("summary", {}, el("h2", {}, `${title} (${list.length})`)), list.map(link))
+    : null;
+  fill(nav,
+    el("a", { href: "#/", class: activeId === null ? "active" : null }, el("span", {}, "Upcoming"),
+       el("span", { class: "count" }, currentTasks().filter((t) => OPEN.has(t.status)).length || "")),
+    el("a", { href: "#/grades", class: activeId === "grades" ? "active" : null }, el("span", {}, "Grades")),
+    el("h2", {}, "Courses"),
+    current.length ? current.map(link) : el("p", { class: "empty" }, "No courses yet."),
+    fold("Finished", finished),
+    fold("Hidden", hidden),
+  );
+}
+
+// ---------- tasks ----------
+function taskCard(t, withCourse) {
+  const overdue = OPEN.has(t.status) && t.due_at && new Date(t.due_at) < Date.now();
+  let result = null;
+  if (t.status === "graded") {
+    result = t.score !== null && t.points ? `${num(t.score)} / ${num(t.points)}` : (t.grade ?? "");
+  } else if (t.points) {
+    result = `${num(t.points)} pts`;
+  }
+  return el("div", { class: `task${hiddenTask(t.id) ? " is-hidden" : ""}` },
+    el("div", {},
+      el("div", { class: "name" }, el("a", { href: `#/task/${t.id}` }, t.name)),
+      el("div", { class: "meta" },
+        el("span", {}, KIND_TEXT[t.kind] || t.kind),
+        withCourse ? el("span", {}, t.course_code || t.course_name) : null,
+        t.due_at ? el("span", { class: overdue ? "overdue" : null, title: t.due_at },
+                      `due ${fmtDate(t.due_at)} (${relative(t.due_at)})`) : el("span", {}, "no due date"),
+        t.locked ? el("span", {}, "locked") : null,
+        t.late ? el("span", { class: "overdue" }, "late") : null,
+        hiddenTask(t.id) ? el("span", {}, "hidden") : null)),
+    el("div", { class: "right" },
+      el("span", { class: `badge s-${t.status}` }, STATUS_TEXT[t.status] || t.status),
+      result ? el("div", { class: "muted" }, result) : null));
+}
+
+function group(title, tasks, withCourse) {
+  if (!tasks.length) return null;
+  return el("section", {}, el("h2", {}, `${title} (${tasks.length})`), tasks.map((t) => taskCard(t, withCourse)));
+}
+
+function toggle(label, key) {
+  return el("label", {},
+    el("input", { type: "checkbox", checked: state[key], onchange: (e) => { state[key] = e.target.checked; route(); } }),
+    ` ${label}`);
+}
+
+function updatedSection() {
+  const files = state.updated.filter((f) => !hiddenCourse(f.course_id));
+  if (!files.length) return null;
+  return el("section", {}, el("h2", {}, `Updated in Canvas since you downloaded them (${files.length})`),
+    el("ul", { class: "items" }, files.map((f) => el("li", {},
+      el("span", { class: "kind" }, f.course_code || f.course_name),
+      el("a", { href: `#/file/${f.id}` }, f.name),
+      el("span", { class: "badge s-updated" }, "updated")))));
+}
+
+function renderUpcoming() {
+  const now = Date.now(), week = now + 7 * 86400000;
+  const tasks = currentTasks();
+  const open = tasks.filter((t) => OPEN.has(t.status));
+  const overdue = open.filter((t) => t.due_at && new Date(t.due_at) < now);
+  const thisWeek = open.filter((t) => t.due_at && new Date(t.due_at) >= now && new Date(t.due_at) < week);
+  const later = open.filter((t) => t.due_at && new Date(t.due_at) >= week);
+  const undated = open.filter((t) => !t.due_at);
+  const done = state.showDone ? tasks.filter((t) => !OPEN.has(t.status))
+    .sort((a, b) => (b.due_at || "").localeCompare(a.due_at || "")) : [];
+  const anns = state.announcements.filter((a) => !hiddenCourse(a.course_id));
+  const sections = [
+    updatedSection(),
+    group("Overdue or missing", overdue, true),
+    group("Next 7 days", thisWeek, true),
+    group("Later", later, true),
+    group("No due date", undated, true),
+    group("Done", done, true),
+    anns.length ? el("section", {}, el("h2", {}, "Announcements, last 14 days"),
+                     anns.map((a) => announcementCard(a, true))) : null,
+  ].filter(Boolean);
+  const hiddenCount = state.hidden.tasks.length;
+  fill(main(),
+    el("h1", {}, "Upcoming"),
+    el("div", { class: "toolbar" }, toggle("Show handed in and graded", "showDone"),
+       hiddenCount ? toggle(`Show hidden tasks (${hiddenCount})`, "showHidden") : null),
+    sections.length ? sections : el("p", { class: "empty" },
+      firstSync() ? "Fetching your courses from Canvas for the first time. They show up here as they arrive…"
+        : state.courses.length ? "Nothing to do right now." : "No data yet: press Sync."));
+}
+
+function rubricTable(rubric, assessment) {
+  if (!rubric.length) return null;
+  return el("section", {}, el("h2", {}, "Rubric"),
+    el("table", { class: "rubric" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Criterion"), el("th", {}, "Ratings"), el("th", { class: "num" }, "Points"))),
+      el("tbody", {}, rubric.map((c) => {
+        const mine = assessment[c.id] || {};
+        return el("tr", {},
+          el("td", {}, el("div", { class: "name" }, c.description), c.long_description ? el("div", { class: "muted" }, c.long_description) : null,
+             mine.comments ? el("div", { class: "comment" }, `Comment: ${mine.comments}`) : null),
+          el("td", {}, el("div", { class: "ratings" }, c.ratings.map((r) => el("div", { class: `rating${mine.rating_id && mine.rating_id === r.id ? " chosen" : ""}`, title: r.long_description || "" },
+            el("span", {}, r.description), el("span", { class: "muted" }, ` ${num(r.points ?? 0)}`))))),
+          el("td", { class: "num" }, mine.points !== undefined && mine.points !== null ? `${num(mine.points)} / ${num(c.points ?? 0)}` : num(c.points ?? 0)));
+      }))));
+}
+
+function yourWork(t) {
+  const s = t.submission;
+  const result = t.status === "graded" ? (s.score !== null && t.points ? `${num(s.score)} / ${num(t.points)}` : s.grade) : null;
+  const facts = [
+    el("span", { class: `badge s-${t.status}` }, STATUS_TEXT[t.status] || t.status),
+    s.submitted_at ? el("span", {}, `handed in ${fmtDate(s.submitted_at)}`) : null,
+    s.attempt > 1 ? el("span", {}, `attempt ${s.attempt}`) : null,
+    s.late ? el("span", { class: "overdue" }, "late") : null,
+    result ? el("span", { class: "result" }, `Result: ${result}`) : null,
+  ];
+  return el("section", {}, el("h2", {}, "Your work"),
+    el("div", { class: "facts" }, facts),
+    s.files.length ? el("ul", { class: "plain" }, s.files.map((f) => el("li", {}, `📎 ${f.name}`, f.size ? el("span", { class: "muted" }, ` · ${fmtSize(f.size)}`) : null))) : null,
+    s.url ? el("p", {}, "Website: ", outLink(s.url, s.url)) : null,
+    s.body ? contentFrame(s.body) : null,
+    s.canvas_url && (s.files.length || s.comments.length) ? el("p", {}, outLink(s.canvas_url, "Open your submission in Canvas")) : null,
+    s.comments.length ? el("div", { class: "comments" }, el("h3", {}, "Comments"), s.comments.map((c) => el("div", { class: "comment-card" },
+      el("div", { class: "meta" }, el("b", {}, c.author || ""), ` · ${fmtDate(c.created_at)}`),
+      el("div", { class: "comment-text" }, c.comment),
+      c.files.length ? el("div", { class: "muted" }, c.files.map((n) => `📎 ${n}`).join("  ")) : null))) : null);
+}
+
+function materialRow(c, courseId) {
+  const href = c.type === "file" ? `#/file/${c.id}` : pageUrl(courseId, c.url);
+  return el("li", {},
+    el("div", {}, el("span", { class: "kind" }, c.type === "file" ? "File" : "Page"),
+      el("a", { href }, c.name),
+      c.locked ? el("span", { class: "muted" }, " · locked") : null,
+      c.downloaded ? el("span", { class: "muted" }, " · downloaded") : null),
+    c.ai_reason ? el("div", { class: "why ai-why" }, `AI: ${c.ai_reason}`) : null,
+    el("div", { class: "why" }, c.reasons.join(" · ")));
+}
+
+function materialPanel(t, ranked) {
+  const m = ranked ? ranked.material : t.material;
+  const panel = el("aside", { class: "material" });
+  const rerender = (r) => panel.replaceWith(materialPanel(t, r));
+  const rankWithAgreement = async (fresh) => {
+    const resp = await fetch("/api/rank", { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" },
+                                            body: JSON.stringify({ task_id: t.id, fresh }) });
+    const body = await resp.json().catch(() => ({}));
+    if (body.needs_agreement) {
+      if (!confirm(`${body.note}\n\nRank this task's material with AI?`)) return;
+      rerender(await post("/api/rank", { task_id: t.id, fresh, agree: true }));
+      return;
+    }
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    rerender(body);
+  };
+  let aiBar = null;
+  if (ranked) {
+    aiBar = el("div", { class: "ai-bar" },
+      el("span", { class: "muted" }, `Ranked by ${ranked.model}${ranked.cached ? " (saved answer)" : ` in ${ranked.seconds} s`}. `),
+      button("Rules' order", () => rerender(null), "link"),
+      action("Ask again", () => rankWithAgreement(true), "link"));
+  } else if (t.ai_ready && (t.material.main.length || t.material.maybe.length)) {
+    aiBar = el("div", { class: "ai-bar" }, action("Rank with AI", () => rankWithAgreement(false)));
+  }
+  fill(panel,
+    el("h2", {}, "Material for this task"),
+    aiBar,
+    m.main.length ? el("ul", { class: "items" }, m.main.map((c) => materialRow(c, t.course_id)))
+                  : el("p", { class: "empty" }, ranked ? "The AI didn't find anything that clearly belongs to this task." : "Nothing found that clearly belongs to this task."),
+    m.maybe.length ? el("details", { open: ranked && !m.main.length ? "" : null }, el("summary", {}, `Maybe related (${m.maybe.length})`),
+                        el("ul", { class: "items" }, m.maybe.map((c) => materialRow(c, t.course_id)))) : null);
+  return panel;
+}
+
+async function renderTask(id) {
+  fill(main(), el("p", { class: "muted" }, "Loading…"));
+  let t;
+  try {
+    t = await api(`/api/task?id=${id}`);
+  } catch (e) {
+    fill(main(), el("p", { class: "error" }, e.message));
+    return;
+  }
+  if (location.hash !== `#/task/${id}`) return;
+  renderCourses(t.course_id);
+  const overdue = OPEN.has(t.status) && t.due_at && new Date(t.due_at) < Date.now();
+  const handIn = t.hand_in.map((h) => HAND_IN_TEXT[h] || h.replace(/_/g, " ")).join(", ");
+  fill(main(),
+    el("div", { class: "crumbs" }, el("a", { href: `#/course/${t.course_id}` }, t.course_name)),
+    el("h1", {}, t.name),
+    el("div", { class: "facts" },
+      el("span", {}, KIND_TEXT[t.kind] || t.kind),
+      t.due_at ? el("span", { class: overdue ? "overdue" : null }, `Due ${fmtDate(t.due_at)} (${relative(t.due_at)})`) : el("span", {}, "No due date"),
+      t.points ? el("span", {}, `${num(t.points)} points`) : null,
+      handIn ? el("span", {}, `Hand in: ${handIn}`) : null,
+      t.allowed_attempts && t.allowed_attempts > 0 ? el("span", {}, `${t.allowed_attempts} attempt${t.allowed_attempts > 1 ? "s" : ""}`) : null,
+      t.unlock_at && new Date(t.unlock_at) > Date.now() ? el("span", {}, `Opens ${fmtDate(t.unlock_at)}`) : null,
+      t.lock_at ? el("span", {}, `Closes ${fmtDate(t.lock_at)}`) : null),
+    t.locked && t.lock_explanation ? el("p", { class: "note" }, t.lock_explanation) : null,
+    el("div", { class: "toolbar" },
+      outLink(t.html_url, "Open in Canvas"),
+      button(t.hidden ? "Show this task again" : "Hide this task", () => setHidden("task", t.id, !t.hidden))),
+    el("div", { class: "task-layout" },
+      el("div", { class: "task-main" },
+        t.quiz ? el("section", {}, el("h2", {}, "Quiz"),
+          el("div", { class: "facts" }, quizFacts(t.quiz)), quizResults(t.quiz)) : null,
+        t.discussion_view ? el("p", {}, el("a", { href: `#/discussion/${t.discussion_view}` }, "Read the discussion and its replies →")) : null,
+        el("section", {}, el("h2", {}, "Description"), contentFrame(t.description, "This task has no description.")),
+        rubricTable(t.rubric, t.submission.rubric),
+        yourWork(t)),
+      materialPanel(t)));
+}

@@ -19,12 +19,10 @@ import json
 import logging
 import mimetypes
 import os
-import re
 import threading
 import webbrowser
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import quote
 
 import ai
 import content
@@ -34,23 +32,11 @@ import settings
 from cache import Cache
 from files import FileError, Files, view_kind
 from groups import GroupError, Groups
+from server import _int, make_server
 from settings import SetupError
 from sync import Syncer
 
 log = logging.getLogger("canvas-app")
-
-MAX_BODY = 64 * 1024  # POST bodies are small JSON
-
-# The page may load only its own scripts. Pictures may come from Canvas (equations) and https sites. Canvas
-# content is shown in sandboxed frames made from srcdoc, which inherit this policy too.
-PAGE_POLICY = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-               "img-src 'self' https: data:; frame-src 'self'; object-src 'none'; base-uri 'none'; "
-               "form-action 'none'; frame-ancestors 'self'")
-
-
-def _int(query, name):
-    value = query.get(name, [""])[0]
-    return int(value) if value.isdigit() else None
 
 
 class App:
@@ -508,165 +494,6 @@ class App:
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,
             "/api/rank": api_rank}
-
-
-_FILE_ROUTE = re.compile(r"^/files/(\d+)/(view|image|zip/(\d+))$")
-
-
-def make_handler(app):
-    class Handler(BaseHTTPRequestHandler):
-        server_version = "canvas-app"
-
-        def log_message(self, fmt, *args):  # quiet: only errors are logged
-            pass
-
-        def _send(self, status, body, ctype="application/json; charset=utf-8", headers=None):
-            data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Referrer-Policy", "no-referrer")
-            for name, value in (headers or {}).items():
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(data)
-
-        def _guard(self, allow_navigation=False):
-            """Only this computer's own page may use the app: refuse other Host names (DNS rebinding), and
-            requests that other web sites make the browser send (they're marked Sec-Fetch-Site: cross-site)."""
-            if self.headers.get("Host", "") not in (f"127.0.0.1:{app.port}", f"localhost:{app.port}"):
-                self._send(HTTPStatus.FORBIDDEN, {"error": "wrong host"})
-                return False
-            site = self.headers.get("Sec-Fetch-Site", "")
-            navigating = self.headers.get("Sec-Fetch-Mode", "") == "navigate"
-            if site == "cross-site" and not (allow_navigation and navigating):
-                self._send(HTTPStatus.FORBIDDEN, {"error": "requests from other sites are refused"})
-                return False
-            return True
-
-        def _api(self, routes, body=None):
-            url = urlparse(self.path)
-            handler = routes.get(url.path)
-            if handler is None:
-                self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
-                return
-            try:
-                status, out = handler(app, parse_qs(url.query), body)
-            except Exception as e:
-                log.exception("%s failed", url.path)
-                status, out = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(e).__name__}: {e}"}
-            self._send(status, out)
-
-        def do_GET(self):
-            path = urlparse(self.path).path
-            if path.startswith(("/api/", "/files/")):
-                if not self._guard():
-                    return
-                if path.startswith("/api/"):
-                    self._api(app.GET)
-                else:
-                    self._file(path)
-            else:
-                if self._guard(allow_navigation=True):
-                    self._static(path)
-
-        def do_POST(self):
-            if not self._guard():
-                return
-            # Other web sites can't set custom headers on requests to us, so this stops them from
-            # making the app do things (cross-site request forgery).
-            if self.headers.get("X-Canvas-App") != "1":
-                self._send(HTTPStatus.FORBIDDEN, {"error": "missing X-Canvas-App header"})
-                return
-            length = int(self.headers.get("Content-Length") or 0)
-            if length > MAX_BODY:
-                self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large"})
-                return
-            body = None
-            if length:
-                try:
-                    body = json.loads(self.rfile.read(length).decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    self._send(HTTPStatus.BAD_REQUEST, {"error": "the request body must be JSON"})
-                    return
-            self._api(app.POST, body)
-
-        def _file(self, path):
-            m = _FILE_ROUTE.match(path)
-            if not m or not app.files:
-                self._send(HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
-                return
-            file_id, what = int(m.group(1)), m.group(2)
-            try:
-                if what == "image":
-                    course = _int(parse_qs(urlparse(self.path).query), "course")
-                    found = app.files.picture(file_id, course)
-                    if not found:
-                        self._send(HTTPStatus.NOT_FOUND, b"No picture", "text/plain; charset=utf-8")
-                        return
-                    target, ctype = found
-                    self._send(HTTPStatus.OK, target.read_bytes(), ctype,
-                               {"Content-Security-Policy": "sandbox", "Cache-Control": "private, max-age=86400"})
-                    return
-                target = app.files.local_path(file_id)
-            except (FileError, settings.CanvasError) as e:
-                self._send(HTTPStatus.NOT_FOUND, str(e).encode("utf-8"), "text/plain; charset=utf-8")
-                return
-            except settings.SignInError:
-                self._send(HTTPStatus.UNAUTHORIZED, b"Canvas did not accept your token.", "text/plain; charset=utf-8")
-                return
-            if not target:
-                self._send(HTTPStatus.NOT_FOUND, b"This file isn't downloaded.", "text/plain; charset=utf-8")
-                return
-            if m.group(3) is not None:  # a file inside a downloaded zip
-                try:
-                    inner, data = office.zip_read(target, int(m.group(3)))
-                except office.OfficeError as e:
-                    self._send(HTTPStatus.NOT_FOUND, str(e).encode("utf-8"), "text/plain; charset=utf-8")
-                    return
-                self._serve(inner, data)
-            else:
-                self._serve(target.name.split("-", 1)[-1], target.read_bytes())
-
-        def _serve(self, filename, data):
-            """A downloaded file (or one from inside a zip), served so that nothing in it can run."""
-            kind = view_kind(filename)
-            name = quote(filename)
-            if kind == "pdf":
-                ctype, disposition, extra = "application/pdf", "inline", {}
-            elif kind == "image":
-                ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-                disposition, extra = "inline", {"Content-Security-Policy": "sandbox"}
-            elif kind == "text":
-                # shown as plain text, never as a web page: a teacher's .html or .svg can't run here
-                ctype, disposition, extra = "text/plain; charset=utf-8", "inline", {"Content-Security-Policy": "sandbox"}
-            else:
-                ctype, disposition = "application/octet-stream", "attachment"
-                extra = {"Content-Security-Policy": "sandbox"}
-            extra["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{name}"
-            self._send(HTTPStatus.OK, data, ctype, extra)
-
-        def _static(self, path):
-            name = "index.html" if path in ("", "/") else path.lstrip("/")
-            target = (settings.WEB_DIR / name).resolve()
-            if settings.WEB_DIR.resolve() not in target.parents or not target.is_file():
-                self._send(HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
-                return
-            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
-            if ctype.startswith("text/") or ctype in ("application/javascript",):
-                ctype += "; charset=utf-8"
-            headers = {"Content-Security-Policy": PAGE_POLICY} if ctype.startswith("text/html") else None
-            self._send(HTTPStatus.OK, target.read_bytes(), ctype, headers)
-
-    return Handler
-
-
-def make_server(app):
-    server = ThreadingHTTPServer(("127.0.0.1", app.port), make_handler(app))
-    app.port = server.server_address[1]  # the real port, when asked for port 0 (any free port)
-    return server
 
 
 def already_running(port):

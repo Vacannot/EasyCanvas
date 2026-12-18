@@ -791,7 +791,7 @@ class ServerBase(unittest.TestCase):
 
 class ServerTests(ServerBase):
     def test_page_and_assets(self):
-        for path, ctype in (("/", "text/html"), ("/app.js", "javascript"), ("/style.css", "text/css")):
+        for path, ctype in (("/", "text/html"), ("/js/core.js", "javascript"), ("/js/main.js", "javascript"), ("/style.css", "text/css")):
             status, headers, body = self.request(path)
             self.assertEqual(status, 200, path)
             self.assertIn(ctype, headers["Content-Type"])

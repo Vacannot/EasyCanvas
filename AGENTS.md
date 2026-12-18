@@ -22,7 +22,10 @@ Three folders, side by side (they import each other by relative path, so don't m
 - `sync.py` fetches data from Canvas into the SQLite cache (`cache.py`, file `data/cache.sqlite3`). The page
   reads **only** the cache through `/api/...`, never Canvas directly. That's what makes it fast.
 - `web/` is a plain HTML/CSS/JS page (no framework, no build step). It switches views with the URL hash
-  (`#/`, `#/course/<id>`).
+  (`#/`, `#/course/<id>`). The script is split into `web/js/*.js`, classic scripts sharing one global scope,
+  loaded in order by `index.html` (`core.js` first, `main.js` last, which starts everything).
+- `app.py` is the API, `server.py` the HTTP server and its safety checks; `sync.py` does the requests and
+  `rows.py` turns Canvas's answers into rows.
 - `settings.py` holds the settings (environment variables) and reads the token (`%USERPROFILE%\.canvas_token`).
   With no token (or an expired one) the page shows a setup screen that checks a pasted token with Canvas
   and saves it; the Canvas address it saves goes to `data/settings.json`.

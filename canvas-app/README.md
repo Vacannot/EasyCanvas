@@ -77,8 +77,10 @@ variables are listed at the top of `settings.py`.
 
 | File | |
 |---|---|
-| `app.py` | starts the local web server; the page's API (`/api/…`) and downloaded files (`/files/<id>/view`, `/files/<id>/image`) |
-| `sync.py` | fetches courses, tasks, your submissions, modules, pages (with their text), files and announcements from Canvas; decides what a task is, its kind and its status, and which courses are finished |
+| `app.py` | starts the app; the page's API (`/api/…`): what each address answers |
+| `server.py` | the local web server: who may connect, POST rules, serving the page and downloaded files (`/files/<id>/view`, `/image`, `/zip/<n>`) |
+| `sync.py` | fetches everything from Canvas into the cache, a few courses at a time |
+| `rows.py` | turns Canvas's answers into the cache's rows: what a task is, its kind and status, which courses are finished |
 | `content.py` | makes Canvas HTML safe to show, and finds what it links to |
 | `relevance.py` | the rules for "material for this task" |
 | `files.py` | downloads, pictures inside pages, "show in folder" |
@@ -90,7 +92,7 @@ variables are listed at the top of `settings.py`.
 | `cache.py` | the SQLite cache (`data\cache.sqlite3`) |
 | `settings.py` | settings (environment variables), the token, the setup screen's sign-in and "forget my data" |
 | `start.bat`, `start.command` | double-click start for Windows and Mac (checks for Python first) |
-| `web\` | the page: plain HTML, CSS and JavaScript, no build step |
+| `web\` | the page: plain HTML, CSS and JavaScript, no build step. `web\js\` has one script per area (`core.js` shared helpers … `main.js` routing and start-up), loaded in order by `index.html` |
 | `test_app.py` | offline tests with a fake Canvas: `python test_app.py` |
 
 ## Privacy and safety
