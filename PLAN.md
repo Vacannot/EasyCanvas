@@ -1,0 +1,393 @@
+# Plan: from today's app to a finished product
+
+This plan turns [GOAL.md](GOAL.md) into work. It's split into five tiers by how crucial each part is to the
+goal:
+
+| Tier | What it is | Without it… |
+|---|---|---|
+| **1** | The core promise: tasks first, with the material that belongs to each task, readable in the app | the app is just a faster Canvas task list |
+| **2** | Classmates can install it, it's quick, and you can find anything | it only works for one person, and finding things is still hard |
+| **3** | The rest of the scope in GOAL.md | parts of Canvas students use are missing |
+| **4** | Optional AI ranking | suggestions are rule-based only (which is fine) |
+| **5** | Polish and later ideas | nothing important is missing |
+
+Work through the tiers in order. Inside a tier, steps are listed in the order they're best built: later
+steps use earlier ones. Each step ends with **Done when**: what has to be true, and checked against real
+Canvas, before it counts as finished.
+
+The rules in [AGENTS.md](AGENTS.md) apply to every step: standard library only (unless the user agrees to
+a package), the page reads only the cache, sync runs only at start and on Sync, read-only in Canvas except
+groups, the token never leaves Canvas requests, offline tests for everything new, and plain English.
+
+## Where we are (2026-12-18)
+
+- Sync to a local SQLite cache: courses, tasks (status, grade, raw assignment JSON including
+  `description` and `rubric`), modules with items, pages (titles), file details and announcements.
+  About 1 minute the first time and about 37 s after that for 9 current courses.
+- Page: Upcoming (tasks and recent announcements), and a page per course with tabs for Tasks, Modules,
+  Pages, Files and Announcements. Links go to Canvas for anything the app can't show yet.
+- 23 offline tests pass; checked against Chalmers Canvas and in the browser.
+
+What we know about real Canvas that shapes this plan (details in AGENTS.md):
+
+- **Chalmers courses keep their material in modules.** The Files area and the Pages list are usually
+  closed, but single files and single pages can still be fetched.
+- **Task descriptions and rubrics are already in the cache.** Your submission comments and rubric
+  scores take one request per course (`courses/:id/students/submissions?student_ids[]=self`).
+- **SQLite full-text search (FTS5) works** on Python 3.12 and 3.9 on this machine.
+
+---
+
+## Tier 1: the core promise
+
+GOAL.md's main point is to *show a student what they need for the task in front of them, and nothing
+else.* Tier 1 is everything that needs.
+
+### 1.1 Show Canvas content safely
+
+Task descriptions, pages and announcements are HTML written by teachers. Showing that HTML is the base for
+everything else in tier 1.
+
+- Clean the HTML on the server with an allowlist sanitiser built on `html.parser`:
+  - **Kept:** text, headings, lists, tables, links, images, `<code>`, `<pre>` and math markup.
+  - **Dropped:** scripts, styles, event attributes (`on…`), `javascript:` links, iframes and forms.
+  - **Links:** links to other Canvas items (pages, files, assignments) are rewritten to the app's own
+    views, so you stay in the app. Other links open in a new tab.
+- Show the result inside a **sandboxed iframe** (`srcdoc`, no `allow-scripts`). The page also gets a
+  `Content-Security-Policy` header. That way, if the sanitiser misses something, it still can't run.
+- **Pictures:**
+  - Equation pictures (`/equation_images/…`) are public and can be shown as they are; their alt text is
+    the LaTeX.
+  - Pictures stored as Canvas files need your sign-in. Serve them through the local server
+    (`/files/<id>/raw`), which downloads each one once into `data/` (see 1.5).
+- Videos (Kaltura and others) become a labelled link to Canvas.
+
+**Done when:** a course page with tables, equations, pictures and a video looks right in the app, and a
+test page with `<script>`, `onerror=` and `javascript:` shows nothing harmful (tests cover each case).
+
+### 1.2 Task detail page
+
+The app's main screen. Route `#/task/<id>`, reached from Upcoming, a course's Tasks tab or a module item.
+
+- **Header:** name, course, kind, due date and time (and how long until then), points, how it's handed in,
+  attempts allowed, whether it's locked (with Canvas's reason) and a link to Canvas.
+- **Description**, using 1.1.
+- **Rubric:** the criteria, ratings and points from the cached `rubric`.
+- **Your work:** status, date handed in, late or not, score and grade, the files you handed in (names and
+  links), your rubric scores, and teacher comments with their attachments.
+  - New sync data: `students/submissions?student_ids[]=self&include[]=submission_comments&include[]=rubric_assessment`,
+    one request per course, stored in a `submissions` table.
+- **Quizzes:** show the quiz's details (time limit, attempts, your best score) where Canvas gives them.
+  Results in detail are tier 3.
+- **Space for "Material for this task"**, filled by 1.4.
+
+**Done when:** every task in your current courses opens a detail page without errors, and for three real
+graded tasks the page shows the same description, rubric, grade and comments as Canvas.
+
+### 1.3 Sync page content
+
+Rules (1.4) and search (2.3) need the text of pages, and reading pages in the app is half the point.
+
+- During sync, fetch the body of each page with `courses/:id/pages/:url`, and store it, cleaned, in
+  `pages.body`.
+- **Keep it fast:** fetch a body only when the page is new or its `updated_at` changed. For pages known
+  only from modules (no `updated_at` yet), the first fetch records it.
+- **Also keep** the text of task descriptions and announcements, cleaned (they're already in the cache).
+- **Record the links** found in each body in a `links` table: from (page, task or announcement) → to
+  (file, page, task or outside address). This is what 1.4 uses.
+- Add a page view (`#/course/<id>/page/<url>`) and make the Pages tab and module items open it.
+
+**Done when:** every page linked from your current courses' modules opens in the app, a second sync
+fetches only changed pages (a test checks this), and sync time stays under about a minute for current
+courses.
+
+### 1.4 Rule-based "material for this task"
+
+The feature that solves problem 3 in GOAL.md. For a task, find the files and pages that belong to it, rank
+them, and say *why* each was picked.
+
+Rules, strongest first:
+
+1. **Linked from the task:** the description links to it (from the `links` table).
+2. **Linked one step away:** a page the task links to links to it (for example "Information om
+   laborationerna" → "Laborations-PM.pdf").
+3. **Same module:** the task appears in a module, and the material sits in that module, especially
+   under the same sub-heading or indent.
+4. **Matching names:** shared numbers and words between the task name and the material name, after
+   cleaning them up (case, å/ä/ö, words like "inl.", "uppg.", "lab", "lösningar"). For example
+   "Inl. uppg. 3" ↔ "Uppgift 3.pdf", or "Dugga 5" ↔ "Dugga5-lösningar.pdf".
+5. **Same week:** material from a module or page dated in the task's week, or the week before.
+
+- Each rule adds a weighted score. Weak matches alone (a name or a week, nothing else) are shown under
+  "Maybe related", so the main list stays short.
+- Show the result on the task page as a short list: name, type, why ("linked from the task", "same
+  module: Laborationer"), and buttons to open it in the app or download it.
+- Put the rules in their own module (`relevance.py`) with no database or web code, so they can be tested
+  on their own and the AI ranking (tier 4) can reuse the candidate list.
+- **Check quality on real data:** pick about 15 tasks from your current courses, write down by hand which
+  material is right for each, and keep that as a fixture (titles only, no course content) in a test that
+  reports how many right items appear in the top 5.
+
+**Done when:** for most of the 15 hand-checked tasks, the right material is in the top 5 and nothing
+clearly unrelated is in the main list.
+
+### 1.5 Download files on request and show them in the app
+
+GOAL.md: list everything, fetch only what you choose, and show it nicely.
+
+- Add a **Download** button on file rows (Files tab, module items, task material).
+  - The server asks Canvas for the file's details at that moment, to get a fresh download link (links
+    expire, so they're never stored).
+  - It saves the file to `data/files/<course id>/<file id>-<safe name>`.
+  - Downloads go in a `downloads` table (file id, path, size, Canvas `updated_at`/`modified_at` when
+    fetched, date fetched).
+  - Use `canvas_api.Canvas.download`. Requests to download are POSTs with the `X-Canvas-App` header.
+- **Show the file in the app** (`#/file/<id>`), served by the local server from `data/`:
+  - **PDF:** the browser's own PDF viewer.
+  - **Pictures, plain text and code** (including MATLAB `.m`): shown directly.
+  - **Other types:** an "Open with your computer's app" button (opens the file or its folder through
+    the server) until tier 3 adds Office files.
+- **Safety:**
+  - File names are cleaned (the downloader has `safe_name`) and paths can't leave `data/files`.
+  - Downloaded files are served with `Content-Disposition` and `X-Content-Type-Options: nosniff`, and
+    HTML files are never shown as web pages, so a teacher's `.html` file can't run in the app.
+- The Files tab shows which files are downloaded, and you can filter it to "Downloaded".
+
+**Done when:** you can download a PDF, a picture and a `.docx` from a course whose Files area is closed;
+the PDF and picture show in the app; restarting the app keeps them; and tests cover file names that try
+to escape the folder.
+
+### 1.6 Never overwrite, mark "updated"
+
+- On sync, compare each downloaded file's Canvas `updated_at`/`modified_at` and size with the values
+  stored when it was fetched. If they differ, mark it **updated** in the Files tab, on module items, in
+  task material and in a short "Updated files" list on Upcoming.
+- **Fetch the new version** only when you press the button, and never write over the old file.
+  **Decision needed from the user:** keep the old copy (as `name (old 2026-12-18).pdf`) or replace it once
+  the new one has downloaded. Until they decide, keep it, since keeping is the safer choice.
+
+**Done when:** a test where Canvas reports a newer file marks it updated, leaves the local file as it was,
+and fetching the new version keeps (or replaces, depending on the decision) the old one.
+
+### 1.7 Make Upcoming honest
+
+Upcoming is the first screen, so it must not list things you can't do.
+
+- **External-tool tasks** (Möbius) that are locked and past due stop showing as overdue "to do". Show them
+  as "closed" instead, since Canvas never records a hand-in for them.
+- **"Hide this task"** for tasks that will never apply to you (teacher test items, "(IGNORE)" courses).
+  The choice is stored locally only, never in Canvas, and there's a "Show hidden" option to see them
+  again.
+- **"Hide this course"** in the course list, for the same reason.
+- Each task card links to its detail page (1.2) instead of Canvas.
+
+**Done when:** Upcoming for your real account lists only tasks that you can still do or that need your
+attention.
+
+**End of tier 1:** you open the app, pick a task, read its description and the right lecture notes and
+PMs, and open them, all without going to Canvas. At that point the core of the goal is met.
+
+---
+
+## Tier 2: usable by classmates, fast, and searchable
+
+### 2.1 First start for classmates
+
+- If no token is saved, the page shows a **setup screen** instead of an error:
+  - a short guide to making a token in Canvas (Account → Settings → New access token);
+  - a field to paste it, which the server checks with `users/self` and saves to `.canvas_token`
+    (POST with the header; the token never goes back to the page or into logs);
+  - the Canvas address, for students at other schools.
+- If the token expires, the page shows the same screen with a clear message.
+- **A double-click start:** `start.bat` (Windows) and `start.command` (Mac). It checks that Python 3.9+ is
+  installed and says where to get it if not.
+- A **"Get started" section** in the README written for a classmate, not a developer: download, start,
+  paste token, done.
+- A **"Forget my data" button** that removes the token file and `data/`, after asking.
+
+**Done when:** a classmate on a fresh Windows computer with only Python installed gets from download to
+their own courses in under 5 minutes, without help.
+
+### 2.2 Faster sync
+
+- Within a course, fetch module-linked files and page bodies **a few at a time** (each thread with its own
+  client), still within Canvas's rate limits. The client already retries on 429.
+- Skip a file's details request when its module item hasn't changed and the last fetch was recent.
+  Updated-file checks for *downloaded* files always run.
+- Show progress on the page per stage: "Syncing EMI084: files 12/40".
+- Show each course's last sync time and errors in its header.
+
+**Done when:** a sync of current courses takes under 20 s, and a test checks that downloaded files are
+still checked for updates.
+
+### 2.3 Search across everything
+
+Solves problem 2 in GOAL.md ("you never know where to look").
+
+- An FTS5 table over task names and descriptions, page titles and bodies, file names and folders,
+  module and item names, and announcement text. It's rebuilt for a course whenever that course is synced
+  (in the same transaction).
+- A search box in the header, with results grouped by type, the course, the matching words highlighted,
+  and a "this course only" filter.
+- Typing gives instant results (it's local), and the arrow keys and Enter open a result.
+
+**Done when:** searching "Laborations-PM", "dugga 2023" or a word only found inside a page's text finds
+it in under 100 ms.
+
+### 2.4 Grades overview
+
+- `#/grades` shows, for each current course, the tasks with your score or grade, points possible, and
+  status. Canvas's course total is shown where the course lets students see it (`enrollments` with
+  `include[]=total_scores`). Finished courses are folded away.
+
+**Done when:** the numbers match Canvas's Grades page for two real courses.
+
+### 2.5 Robustness
+
+- **Opt-in live check:** `python test_live.py` runs read-only against real Canvas with your token and
+  checks that the endpoints we use still return what we expect. It's not part of the offline tests.
+- **Old cache files:** add each new column with the same `ALTER TABLE` pattern, and keep a test that opens
+  a cache made by an older version.
+- **Sync errors in plain words:** which course and which part failed, and what to do about it.
+- **Run on Mac and Linux too:** paths, the start script, opening files with the computer's apps.
+
+**Done when:** the live check passes, and the app runs on a Mac as well as on Windows.
+
+**End of tier 2:** a few classmates use it every day without asking you for help.
+
+---
+
+## Tier 3: the rest of the scope
+
+### 3.1 Syllabus, quizzes and discussions
+
+- **Syllabus tab:** `courses/:id?include[]=syllabus_body`, shown with 1.1.
+- **Quizzes:** details and your results.
+  - Classic quizzes: `quizzes/:id` and `quizzes/:id/submissions`.
+  - New Quizzes (an external tool) give little through the API, so link to Canvas for those.
+- **Discussions:** a Discussions tab listing discussions (`discussion_topics`). Open one to read the
+  prompt and the thread (`discussion_topics/:id/view`), shown with 1.1. Graded discussions also appear
+  as tasks, as now. Reading only.
+
+### 3.2 Groups and people
+
+- **People tab:** the course's people (`courses/:id/users`, names and roles only, plus avatars if shown),
+  searchable.
+- **Groups:** your groups and the groups you can join (`users/self/groups`, `courses/:id/groups`,
+  `group_categories`), with their members.
+- **Join / Leave:** the only writes to Canvas.
+  - Join is `POST groups/:id/memberships`, and Leave is `DELETE groups/:id/memberships/self`.
+  - Each is behind its own POST route with the header, plus a confirmation in the page.
+  - The Canvas client gets `post` and `delete` methods, used only by these two.
+  - After a change, that course's groups are synced again.
+  - Tests check that no other code path can send a write to Canvas.
+
+**Done when:** you can join and leave a self-signup group in a real course, and the change shows in
+Canvas.
+
+### 3.3 Office files and archives in the app
+
+GOAL.md says downloaded Word, PowerPoint and Excel files should show nicely. `canvas-mcp` already reads
+these, but with packages (PyMuPDF, BeautifulSoup, markdownify).
+
+- **Decision needed from the user:** allow those packages (simplest, best results), or write
+  standard-library readers.
+  - Without packages it can be done: `.docx`, `.pptx` and `.xlsx` are zip files with XML inside, which
+    `zipfile` and `xml.etree` can read.
+  - The cost is text and tables only, no layout. Pictures inside the files would need extra work.
+- With either choice:
+  - Word shows as a page; PowerPoint as one card per slide (text, notes, pictures); Excel as tables
+    (one per sheet, first few hundred rows).
+  - `.zip` files show their file list, and you can open a file inside.
+  - Readers run on the server, and their output goes through 1.1's sanitiser.
+
+**Done when:** a real lecture `.pptx`, a lab `.docx` and an `.xlsx` from your courses show readably.
+
+### 3.4 Pictures and math everywhere
+
+- **Pictures:** every Canvas picture in pages, descriptions, announcements and discussions shows through
+  the 1.1 route, including ones in finished courses.
+- **Math:** formulas written as LaTeX (not as pictures) are rendered.
+  - Doing this offline needs a math library such as KaTeX, copied into `web/`. **Ask the user** before
+    adding it.
+  - Otherwise, show the LaTeX source in a readable code style.
+
+**End of tier 3:** everything students use in Canvas, as GOAL.md's scope lists it, is in the app.
+
+---
+
+## Tier 4: optional AI ranking
+
+The rules from 1.4 always work. AI only reorders their candidates and may add a sentence on why. It runs
+when you press "Rank with AI" on a task, never in the background.
+
+### 4.1 One interface, three kinds of provider
+
+- **`ai.py`:** `rank(task, candidates) -> [(candidate id, score, reason)]`, with these backends:
+  - **OpenAI-compatible APIs** (OpenRouter, OpenAI, Ollama, LM Studio): one backend, configured with
+    a base URL, key and model. Uses `urllib`.
+  - **Anthropic's Messages API:** its own small backend, with the key in the `x-api-key` header.
+    Before writing it, check the current API docs for the request format and model names.
+  - **Command-line tools** (Claude Code `claude -p`, Codex `codex exec`, `agy`): run with
+    `subprocess`, the prompt on stdin and JSON read from stdout, with a time limit. Arguments are passed
+    as a list, never through a shell.
+- **The prompt:** the task's name, description text (shortened) and up to about 40 candidates (name,
+  type, module, a line of text each). It asks for JSON with ids from the list only. Answers with unknown
+  ids are ignored.
+- **Cache answers** by task and a hash of the candidate list, so the same question isn't asked twice.
+
+### 4.2 Settings and privacy
+
+- An **AI settings screen:** choose the provider, then fill in the base URL, model and key (or the tool
+  to run). There's a **Test** button.
+- **Keys** are saved in their own file next to the token, with the same rule: never logged and never sent
+  to the page.
+- **A clear note** before the first use: which text is sent to which provider (task and material names
+  and excerpts, never the Canvas token or files).
+- **If the AI fails or is slow,** the rule-based list stays, with a short message.
+
+**Done when:** ranking works with one free OpenRouter model, a local Ollama model, Anthropic's API and
+Claude Code; turning AI off changes nothing else; and the tests use fake providers.
+
+---
+
+## Tier 5: polish and later
+
+- **Layout:** works on a narrow window or a phone screen on the same network (that needs a deliberate
+  "allow my other devices" setting, since the server only answers 127.0.0.1 today). Keyboard shortcuts.
+  Light and dark themes (dark follows the system already).
+- **Desktop app:** a small window around the page (for example a webview launcher) so it feels like an
+  app. That likely needs a package, so ask first.
+- **Hand in work** (GOAL.md: "may come later"): upload a file to an assignment. It's a write to Canvas, so
+  it needs the user's go-ahead and the same safeguards as Join/Leave.
+- **Offline reading:** "Download all material for this task" with one click (still a choice, not bulk
+  sync).
+- **Other schools:** test against another Canvas (term dates and closed areas may differ; `is_finished`
+  and the module fallbacks should hold up).
+- **Clean code:** split `app.js` into a few files if it passes about 1,000 lines (still no build step),
+  and keep `sync.py` readable as it grows (one module per area, for example).
+- **Accessibility:** headings, focus order, labels, contrast.
+
+---
+
+## Decisions the user needs to make
+
+| # | Question | Needed by | Suggested default |
+|---|---|---|---|
+| 1 | When fetching a new version of a downloaded file, keep the old copy? | 1.6 | Keep it, renamed |
+| 2 | Is "term started over a year ago = finished" right? | now (already used) | Yes, with "hide course" (1.7) for exceptions |
+| 3 | Allow packages (PyMuPDF etc.) for Office/PDF readers, or standard library only? | 3.3 | Standard library first; packages as an optional extra |
+| 4 | Copy a math library (KaTeX) into `web/`? | 3.4 | Yes, it's a static file, nothing to install |
+| 5 | Which AI provider do you want working first? | 4.1 | OpenRouter free model, then Claude Code |
+| 6 | Should Upcoming include exams and other calendar events? GOAL.md leaves out the calendar *view*, but exam dates matter. | after tier 1 | Ask |
+
+## How we'll know the goal is met
+
+- **Fast:** after the first sync, every screen opens instantly (under 100 ms from the local server), and
+  a normal sync finishes in under 20 s.
+- **One layout:** every course, whatever its teacher did in Canvas, shows the same tabs, and the material
+  is findable even when Canvas hides the Files area or Pages list.
+- **Tasks first:** for the hand-checked tasks (1.4), the right material is in the top 5, and you can read
+  it in the app.
+- **Download on request, never overwritten:** proven by tests and by using it for a study period.
+- **For classmates:** at least two classmates use it on their own computers with their own tokens.

@@ -1,6 +1,7 @@
 # Notes for AI agents
 
-Read this first, then [GOAL.md](GOAL.md) (what we're building and why). **Keep the Status section below up
+Read this first, then [GOAL.md](GOAL.md) (what we're building and why) and [PLAN.md](PLAN.md) (the
+steps to get there, in tiers 1–5 by how crucial they are). **Keep the Status section below up
 to date** at the end of every session: what you did, what's next, and any decisions the user made.
 
 ## The project
@@ -111,15 +112,6 @@ _Last updated: 2026-12-18_
 - File download URLs are not stored (they carry a `verifier`); file names link to the file in Canvas until
   downloads exist.
 
-**Next, easiest first**
-1. Task detail page: description (convert to Markdown/HTML safely), rubric, your submission and feedback.
-   The same safe-HTML step can show announcements and pages in full.
-2. Groups and people pages, with Join/Leave (the only writes; the client will need to send POST requests
-   for these two only).
-3. Rule-based "relevant files for this task": files the task links to, same module or week, matching names.
-   Modules are cached now, so "same module" is a join on `module_items`.
-4. Download a file on request into `data/`, show it in the app, and mark files Canvas has updated
-   (compare `files.updated_at`/`modified_at` with the downloaded copy).
-5. Optional AI ranking: one shared interface over the providers listed above.
-6. Possibly faster sync: fetch module-linked files a few at a time within a course, or skip files whose
-   module item hasn't changed.
+**Next**
+Follow [PLAN.md](PLAN.md), tier 1 first, starting with 1.1 (show Canvas content safely). Tick off steps
+here as they're done, and keep PLAN.md's "Decisions the user needs to make" table up to date.
