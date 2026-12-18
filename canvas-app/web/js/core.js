@@ -145,6 +145,10 @@ function contentFrame(html, empty) {
   return frame;
 }
 
+function scrollBox(label, table) {
+  return el("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": label }, table);
+}
+
 function button(label, onclick, cls) {
   return el("button", { type: "button", class: cls || null, onclick }, label);
 }

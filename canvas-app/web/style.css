@@ -27,7 +27,7 @@ button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .6; cursor: default; }
 .error { color: var(--red); }
 
-.layout { display: grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 50px); }
+.layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); min-height: calc(100vh - 50px); }
 nav { border-right: 1px solid var(--line); background: var(--panel); padding: .8rem 0; overflow-y: auto; }
 nav h2 { font-size: .75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
          margin: 1rem 1.2rem .3rem; }
@@ -196,7 +196,7 @@ main:focus { outline: none; }
 kbd { font: .8rem ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
       padding: 0 .35rem; background: var(--bg); }
 .shortcuts { display: grid; grid-template-columns: auto 1fr; gap: .3rem 1rem; align-items: center; max-width: 32rem; }
-#menu-button { display: none; }
+#menu-button, nav .drawer-close, #nav-backdrop { display: none; }
 
 /* ---------- narrow windows and phones ---------- */
 @media (max-width: 760px) {
@@ -206,10 +206,13 @@ kbd { font: .8rem ui-monospace, monospace; border: 1px solid var(--line); border
   .sync { gap: .5rem; }
   #sync-status { display: none; }
   .search { order: 5; flex-basis: 100%; max-width: none; }
-  .layout { grid-template-columns: 1fr; }
-  nav#courses { display: none; position: fixed; z-index: 10; left: 0; bottom: 0; top: var(--header-h, 96px);
-                width: min(85vw, 320px); border-right: 1px solid var(--line); box-shadow: 8px 0 24px rgba(0, 0, 0, .3); }
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  nav#courses { display: none; position: fixed; z-index: 10; inset: 0 auto 0 0; height: 100svh;
+                width: min(20em, 80vw, 100vw - 24px); border-right: 1px solid var(--line); box-shadow: 8px 0 24px rgba(0, 0, 0, .3);
+                overscroll-behavior: contain; }
   body.nav-open nav#courses { display: block; }
+  body.nav-open #nav-backdrop { display: block; position: fixed; inset: 0; z-index: 9; background: rgba(0, 0, 0, .45); }
+  nav .drawer-close { display: block; margin: 0 1.2rem .6rem auto; }
   main { padding: 1rem; max-width: 100vw; }
   main h1 { font-size: 1.25rem; }
   .tabs { overflow-x: auto; scrollbar-width: thin; }
@@ -218,9 +221,10 @@ kbd { font: .8rem ui-monospace, monospace; border: 1px solid var(--line); border
   .task { padding: .55rem .7rem; }
   .task .meta { gap: .1rem .6rem; }
   ul.items .kind { min-width: 4.5rem; }
-  .grades-table, table.files, table.rubric { display: block; overflow-x: auto; }
   .ai-settings label { flex-wrap: wrap; gap: .3rem; }
   .ai-models ul { margin-left: 0; }
   iframe.pdf { height: 75vh; min-height: 0; }
 }
 .shortcuts kbd + kbd { margin-left: .3rem; }
+.table-wrap { overflow-x: auto; max-width: 100%; }
+.table-wrap:focus-visible { outline-offset: 0; }

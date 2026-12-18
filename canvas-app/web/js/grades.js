@@ -24,13 +24,13 @@ function gradesTable(c) {
   return el("section", { class: "grades" },
     el("h2", {}, el("a", { href: `#/course/${c.id}` }, c.name)),
     el("p", {}, "Total: ", totalText(c)),
-    tasks.length ? el("table", { class: "grades-table" },
+    tasks.length ? scrollBox(`Grades for ${c.name}`, el("table", { class: "grades-table" },
       el("thead", {}, el("tr", {}, el("th", {}, "Task"), el("th", {}, "Due"), el("th", {}, "Status"), el("th", { class: "num" }, "Score"))),
       el("tbody", {}, tasks.map((t) => el("tr", {},
         el("td", {}, el("a", { href: `#/task/${t.id}` }, t.name)),
         el("td", { class: "muted" }, t.due_at ? fmtDay(t.due_at) : "–"),
         el("td", {}, el("span", { class: `badge s-${t.status}` }, STATUS_TEXT[t.status] || t.status)),
-        el("td", { class: "num" }, scoreText(t)))))) : el("p", { class: "empty" }, "No tasks in this course."));
+        el("td", { class: "num" }, scoreText(t))))))) : el("p", { class: "empty" }, "No tasks in this course."));
 }
 
 function renderGrades() {

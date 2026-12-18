@@ -15,6 +15,7 @@ function renderCourses(activeId) {
     ? el("details", { open: list.some((c) => c.id === activeId) }, el("summary", {}, el("h2", {}, `${title} (${list.length})`)), list.map(link))
     : null;
   fill(nav,
+    el("button", { type: "button", class: "drawer-close", onclick: () => setNav(false) }, "Close"),
     el("a", { href: "#/", class: activeId === null ? "active" : null }, el("span", {}, "Upcoming"),
        el("span", { class: "count" }, currentTasks().filter((t) => OPEN.has(t.status)).length || "")),
     el("a", { href: "#/grades", class: activeId === "grades" ? "active" : null }, el("span", {}, "Grades")),
@@ -105,7 +106,7 @@ function renderUpcoming() {
 function rubricTable(rubric, assessment) {
   if (!rubric.length) return null;
   return el("section", {}, el("h2", {}, "Rubric"),
-    el("table", { class: "rubric" },
+    scrollBox("Rubric", el("table", { class: "rubric" },
       el("thead", {}, el("tr", {}, el("th", {}, "Criterion"), el("th", {}, "Ratings"), el("th", { class: "num" }, "Points"))),
       el("tbody", {}, rubric.map((c) => {
         const mine = assessment[c.id] || {};
@@ -115,7 +116,7 @@ function rubricTable(rubric, assessment) {
           el("td", {}, el("div", { class: "ratings" }, c.ratings.map((r) => el("div", { class: `rating${mine.rating_id && mine.rating_id === r.id ? " chosen" : ""}`, title: r.long_description || "" },
             el("span", {}, r.description), el("span", { class: "muted" }, ` ${num(r.points ?? 0)}`))))),
           el("td", { class: "num" }, mine.points !== undefined && mine.points !== null ? `${num(mine.points)} / ${num(c.points ?? 0)}` : num(c.points ?? 0)));
-      }))));
+      })))));
 }
 
 function yourWork(t) {

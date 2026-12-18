@@ -49,12 +49,26 @@ new MutationObserver(() => {
   if (document.title !== title) document.title = title;
 }).observe(main(), { childList: true, subtree: true });
 
+// On narrow screens the course list is a drawer: a dialog while open, with the rest of the page inert (so
+// keyboard and screen-reader users stay inside it) and focus back on the Courses button when it closes.
+const narrow = matchMedia("(max-width: 760px)");
+
 function setNav(open) {
+  const nav = document.getElementById("courses"), menu = document.getElementById("menu-button");
+  const wasOpen = document.body.classList.contains("nav-open");
+  open = open && narrow.matches;
+  if (open === wasOpen) return;
   document.body.classList.toggle("nav-open", open);
-  document.getElementById("menu-button").setAttribute("aria-expanded", String(open));
+  menu.setAttribute("aria-expanded", String(open));
+  for (const outside of [main(), document.querySelector("header")]) outside.inert = open;
   if (open) {
-    document.documentElement.style.setProperty("--header-h", `${document.querySelector("header").offsetHeight}px`);
-    document.querySelector("#courses a")?.focus();
+    nav.setAttribute("role", "dialog");
+    nav.setAttribute("aria-modal", "true");
+    nav.querySelector(".drawer-close").focus();
+  } else {
+    nav.removeAttribute("role");
+    nav.removeAttribute("aria-modal");
+    if (nav.contains(document.activeElement) || document.activeElement === document.body) menu.focus();
   }
 }
 
@@ -64,13 +78,12 @@ const SHORTCUTS = [["/", "Search"], ["u", "Upcoming"], ["g", "Grades"], ["[  ]",
 function setupChrome() {
   document.getElementById("menu-button").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
   document.getElementById("skip").addEventListener("click", () => main().focus());
-  document.addEventListener("click", (e) => {  // a tap beside the open course list closes it
-    if (document.body.classList.contains("nav-open") && !e.target.closest("#courses, #menu-button")) setNav(false);
-  });
+  document.getElementById("nav-backdrop").addEventListener("click", () => setNav(false));  // a tap beside it
+  narrow.addEventListener("change", () => setNav(false));  // window made wide: it's a sidebar again
   // after following a link, start reading at the new view (keyboard and screen readers), not at the old link
   window.addEventListener("hashchange", () => { if (!document.activeElement?.closest?.(".search")) main().focus({ preventScroll: true }); });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && document.body.classList.contains("nav-open")) { setNav(false); document.getElementById("menu-button").focus(); return; }
+    if (e.key === "Escape" && document.body.classList.contains("nav-open")) { setNav(false); return; }
     const t = e.target;
     if (e.ctrlKey || e.metaKey || e.altKey || t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
     if (e.key === "u") location.hash = "#/";

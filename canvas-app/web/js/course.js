@@ -90,12 +90,12 @@ function renderFilesTab(m, course) {
     files.length ? null : el("p", { class: "empty" }, "No downloaded files in this course yet."),
     [...byFolder].map(([folder, list]) => el("section", {},
       el("h2", {}, folder || "Top folder", el("span", { class: "muted" }, ` (${list.length})`)),
-      el("table", { class: "files" }, el("tbody", {}, list.map((f) => el("tr", { class: f.locked ? "muted" : null },
+      scrollBox(`Files in ${folder || "the top folder"}`, el("table", { class: "files" }, el("tbody", {}, list.map((f) => el("tr", { class: f.locked ? "muted" : null },
         el("td", {}, el("a", { href: `#/file/${f.id}` }, f.name), f.locked ? " (locked)" : "",
            f.updated ? el("span", { class: "badge s-updated" }, "updated") : null),
         el("td", { class: "num" }, f.downloaded ? "downloaded" : ""),
         el("td", { class: "num" }, fmtSize(f.size)),
-        el("td", { class: "num", title: f.updated_at || "" }, fmtDay(f.modified_at || f.updated_at)))))))),
+        el("td", { class: "num", title: f.updated_at || "" }, fmtDay(f.modified_at || f.updated_at))))))))),
   ];
 }
 
