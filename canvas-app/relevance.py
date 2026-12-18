@@ -117,10 +117,11 @@ def _module_points(items):
     return small if n <= 10 else medium if n <= 25 else big
 
 
-def suggest(task, graph):
+def suggest(task, graph, wide=False):
     """{"main": [...], "maybe": [...]} for a task. Each entry: {"type": "file" or "page", "id" (file id) or
     "url" (page), "name", "score", "reasons": [...], "locked"}. task: id, name, due_at, quiz_id,
-    discussion_id. graph: Cache.course_graph()."""
+    discussion_id. graph: Cache.course_graph(). wide: also return "all", every candidate with points, best first
+    (for AI ranking)."""
     files = {f["id"]: f for f in graph["files"]}
     pages = {p["url"]: p for p in graph["pages"]}
     cands = {}
@@ -308,4 +309,7 @@ def suggest(task, graph):
         ranked.append(c)
     main = [c for c in ranked if c["score"] >= MAIN][:MAIN_MAX]
     maybe = [c for c in ranked if MAYBE <= c["score"] < MAIN][:MAYBE_MAX]
-    return {"main": main, "maybe": maybe}
+    out = {"main": main, "maybe": maybe}
+    if wide:
+        out["all"] = [c for c in ranked if c["score"] > 0]
+    return out

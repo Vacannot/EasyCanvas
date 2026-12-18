@@ -75,6 +75,12 @@ CREATE TABLE IF NOT EXISTS module_items (
     locked        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS module_items_by_course ON module_items (course_id);
+CREATE TABLE IF NOT EXISTS ai_answers (
+    key         TEXT PRIMARY KEY,       -- hash of the settings, the question and the candidate list
+    answer      TEXT NOT NULL,          -- JSON: {"ranking": [[id, score, reason]], "model"}
+    created_at  REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS pages (
     course_id   INTEGER NOT NULL,
     url         TEXT NOT NULL,          -- the page's name in its Canvas address
@@ -702,6 +708,30 @@ class Cache:
                 db.execute("DELETE FROM hidden WHERE kind = ? AND id = ?", (kind, item_id))
 
     # ---------- for the "material for this task" rules ----------
+    def ai_answer(self, key, max_age):
+        with self.connect() as db:
+            row = db.execute("SELECT answer, created_at FROM ai_answers WHERE key = ?", (key,)).fetchone()
+        if row and time.time() - row["created_at"] < max_age:
+            return json.loads(row["answer"])
+        return None
+
+    def save_ai_answer(self, key, answer):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO ai_answers (key, answer, created_at) VALUES (?, ?, ?)",
+                       (key, json.dumps(answer), time.time()))
+            db.execute("DELETE FROM ai_answers WHERE created_at < ?", (time.time() - 90 * 86400,))
+
+    def page_bodies(self, course_id, urls):
+        """{page url: body HTML} for some pages of a course."""
+        urls = list(urls)
+        if not urls:
+            return {}
+        with self.connect() as db:
+            marks = ",".join("?" * len(urls))
+            rows = db.execute(f"SELECT url, body FROM pages WHERE course_id = ? AND url IN ({marks})",
+                              (course_id, *urls)).fetchall()
+        return {r["url"]: r["body"] or "" for r in rows}
+
     def course_graph(self, course_id):
         """Everything relevance.py needs about one course: files, pages, modules with items, and links."""
         with self.connect() as db:

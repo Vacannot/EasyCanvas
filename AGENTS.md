@@ -149,6 +149,11 @@ _Last updated: 2026-12-18_
     Teachers' own pictures (`users/N/files/M/preview?verifier=…`) give 403 in the API; `Files.remember_source`
     keeps the page's link in memory and fetches from Canvas through it. The verifier never reaches the page.
   - 68 offline tests pass on Python 3.12 and 3.9.
+- **Tier 4.1, first provider (2026-12-18):** `ai.py` with one OpenAI-compatible backend (OpenRouter default,
+  model `openrouter/free`; OpenAI, Ollama, LM Studio, custom). Settings section, "Rank with AI" on the task
+  page, answers cached in `ai_answers`. Keys in `settings.AI_KEY_FILE` (`.canvas_ai_keys` next to the token,
+  `{host: key}`), sent only to their own host, never to the page; `forget()` removes them. 73 tests pass on
+  3.12 and 3.9 (fake AI service in `test_app.py`). Not yet tried with a real key.
 - Git repository set up (branch `main`, no remote yet).
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
   user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
@@ -160,6 +165,9 @@ _Last updated: 2026-12-18_
   downloads.
 - "Show in folder" only opens the folder: the app never runs a downloaded file.
 - Requests marked `Sec-Fetch-Site: cross-site` are refused for `/api/` and `/files/`.
+- AI: candidates are the rules' list (`relevance.suggest(..., wide=True)["all"]`, up to 40); the AI orders
+  them. Main list = AI score ≥ 6, maybe = 3–5; anything the rules were sure about (score ≥ MAIN) stays in
+  "maybe" at worst. OpenRouter models that don't output only text are left out of the model list.
 - Office files are rendered with the standard library (decision 3) and math uses MathML, not KaTeX
   (decision 4 no longer needed). Old .doc/.ppt/.xls files aren't shown in the app.
 - Group pages show "Join…" only for groups Canvas marks self-signup and not full; leaving is offered only for
@@ -173,5 +181,6 @@ PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put o
    score is 100% by construction: check the file's date before trusting a score.
 2. (On hold) A classmate tries the first start on their own computer (and someone on a Mac), per PLAN.md 2.1's
    "Done when". Fix what they trip over.
-3. Tier 4 of [PLAN.md](PLAN.md) (optional AI ranking): needs decision 5 (which provider first) from the user.
+3. Rest of tier 4: Anthropic's Messages API backend (check the current API docs first) and command-line
+   tools (`claude -p`, `codex exec`, `agy`) via subprocess with a list of arguments and a time limit.
    Keep PLAN.md's "Decisions the user needs to make" table up to date.

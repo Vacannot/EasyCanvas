@@ -30,6 +30,9 @@ Things only you can do. The app works without them, but these steps aren't finis
   download it) and have a classmate go from download to their own courses without help. Note where they
   get stuck. Ideally one of them uses a Mac (`start.command`), which hasn't been tried yet.
 - [ ] **Grades check (2.4).** Compare the app's Grades page with Canvas's Grades page for two courses.
+- [ ] **AI ranking with a real key (4.1).** Make a free account at openrouter.ai, create a key, paste it in
+  the app's Settings → AI ranking (provider OpenRouter, model `openrouter/free`), press "Save and test",
+  then press "Rank with AI" on two or three tasks. Tell me if the order or the reasons look wrong.
 - [ ] **Join and leave a group (3.2).** None of your current courses has a group you can sign up for
   yourself (they're all "teachers choose"). When one does, open the course's Groups tab, press Join…,
   check in Canvas that you're in, then Leave… and check again. (The app asks before each change.)
@@ -354,6 +357,14 @@ these, but with packages (PyMuPDF, BeautifulSoup, markdownify).
 
 ## Tier 4: optional AI ranking
 
+> **Status (2026-12-18): first provider done (OpenRouter, decision 5).** `ai.py` has one backend for every
+> OpenAI-compatible service, so OpenRouter, OpenAI, Ollama and LM Studio are all choices in Settings.
+> Default model `openrouter/free` (OpenRouter picks a free model); "List the free models" shows the
+> current ones. Settings with Test, keys per host, a note and a question before the first use, cached
+> answers, plain error messages. Tested against a fake service and in the browser with a stand-in; **not
+> yet with a real key** (in "Waiting on you"). Still to do: Anthropic's API and the command-line tools
+> (Claude Code, Codex, `agy`).
+
 The rules from 1.4 always work. AI only reorders their candidates and may add a sentence on why. It runs
 when you press "Rank with AI" on a task, never in the background.
 
@@ -414,7 +425,7 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
 | 2 | Is "term started over a year ago = finished" right? | now (already used) | Yes, with "hide course" (1.7) for exceptions |
 | 3 | Allow packages (PyMuPDF etc.) for Office/PDF readers, or standard library only? | 3.3 | **Standard library, done in 3.3.** Revisit only for old .doc/.ppt files or PDF text |
 | 4 | Copy a math library (KaTeX) into `web/`? | 3.4 | **Not needed:** Canvas's formulas come with MathML, which browsers draw themselves |
-| 5 | Which AI provider do you want working first? | 4.1 | OpenRouter free model, then Claude Code |
+| 5 | Which AI provider do you want working first? | 4.1 | **Decided 2026-12-18: an OpenRouter free model** (done) |
 | 6 | Should Upcoming include exams and other calendar events? GOAL.md leaves out the calendar *view*, but exam dates matter. | after tier 1 | Ask |
 
 ## How we'll know the goal is met

@@ -44,6 +44,8 @@ def _saved_config():
 
 BASE_URL = (os.environ.get("CANVAS_BASE_URL") or _saved_config().get("base_url") or DEFAULT_BASE_URL).strip().rstrip("/")
 DB_PATH = DATA_DIR / "cache.sqlite3"
+AI_CONFIG_FILE = DATA_DIR / "ai.json"  # the AI settings (no keys)
+AI_KEY_FILE = TOKEN_FILE.with_name(".canvas_ai_keys")  # AI keys, one per service host, next to the token
 PORT = int(os.environ.get("CANVAS_APP_PORT") or 8765)
 WEB_DIR = HERE / "web"
 
@@ -129,11 +131,12 @@ def forget():
     """Remove the saved token and everything in the data folder (cache, downloads, pictures, settings)."""
     global BASE_URL
     problems = []
-    if TOKEN_FILE.exists():
-        try:
-            TOKEN_FILE.unlink()
-        except OSError as e:
-            problems.append(f"{TOKEN_FILE}: {e.strerror}")
+    for secret in (TOKEN_FILE, AI_KEY_FILE):
+        if secret.exists():
+            try:
+                secret.unlink()
+            except OSError as e:
+                problems.append(f"{secret}: {e.strerror}")
     if DATA_DIR.exists():
         shutil.rmtree(DATA_DIR, onerror=lambda fn, path, exc: problems.append(f"{path}: {exc[1]}"))
     if not os.environ.get("CANVAS_BASE_URL"):

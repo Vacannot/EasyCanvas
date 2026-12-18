@@ -750,7 +750,9 @@ class FileTests(unittest.TestCase):
         self.assertFalse(is_updated({"size": None}, {"size": 1}), "no longer visible: nothing to compare")
 
 
-class ServerTests(unittest.TestCase):
+class ServerBase(unittest.TestCase):
+    """A synced fake course and the real server, shared by the tests of one class."""
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -785,6 +787,9 @@ class ServerTests(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, e.headers, e.read()
 
+
+
+class ServerTests(ServerBase):
     def test_page_and_assets(self):
         for path, ctype in (("/", "text/html"), ("/app.js", "javascript"), ("/style.css", "text/css")):
             status, headers, body = self.request(path)
@@ -1108,6 +1113,182 @@ class OfficeTests(unittest.TestCase):
         bad.write_bytes(b"not a zip")
         with self.assertRaises(office.OfficeError):
             office.render(bad)
+
+
+# ---------- AI ranking, against a fake OpenAI-compatible service ----------
+class FakeAI:
+    """A tiny chat-completions service on 127.0.0.1 that records what it's sent."""
+
+    def __init__(self):
+        import http.server
+        fake = self
+        self.requests, self.reply, self.status, self.error = [], "", 200, ""
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def _answer(self, status, body):
+                data = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                fake.requests.append(("GET", self.path, dict(self.headers), None))
+                self._answer(200, {"data": [{"id": "big/paid", "pricing": {"prompt": "0.001", "completion": "0.002"}},
+                                            {"id": "small/model:free", "pricing": {"prompt": "0", "completion": "0"}},
+                                            {"id": "music/maker:free", "architecture": {"output_modalities": ["text", "audio"]}}]})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                fake.requests.append(("POST", self.path, dict(self.headers), body))
+                if fake.status != 200:
+                    self._answer(fake.status, {"error": {"message": fake.error}})
+                    return
+                self._answer(200, {"model": "small/model:free",
+                                   "choices": [{"message": {"content": fake.reply}, "finish_reason": "stop"}]})
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class AITests(ServerBase):
+    KEY = "sk-or-test-0123456789"
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.ai = FakeAI()
+        import ai as ai_module
+        cls.ai_module = ai_module
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ai.close()
+        super().tearDownClass()
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        d = Path(self.dir.name)
+        self.patches = [mock.patch.object(settings, "AI_CONFIG_FILE", d / "data" / "ai.json"),
+                        mock.patch.object(settings, "AI_KEY_FILE", d / ".canvas_ai_keys"),
+                        mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != "CANVAS_AI_KEY"}, clear=True)]
+        for p in self.patches:
+            p.start()
+        self.ai.requests.clear()
+        self.ai.status, self.ai.error = 200, ""
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        self.dir.cleanup()
+
+    def setup_fake(self, key=KEY):
+        status, out = self.post("/api/ai", {"provider": "custom", "base_url": self.ai.url, "model": "small/model:free",
+                                            "key": key})
+        self.assertEqual(status, 200, out)
+        return out
+
+    def task_with_material(self):
+        for t in self.cache.tasks():
+            graph = self.cache.course_graph(t["course_id"])
+            if len(relevance.suggest(dict(t), graph, wide=True)["all"]) >= 2:
+                return t
+        self.fail("no task with material in the fixture")
+
+    def test_off_by_default_and_rules_unchanged(self):
+        s = json.loads(self.request("/api/ai")[2])
+        self.assertEqual((s["provider"], s["ready"], s["has_key"]), ("off", False, False))
+        t = self.task_with_material()
+        task = json.loads(self.request(f"/api/task?id={t['id']}")[2])
+        self.assertFalse(task["ai_ready"])
+        self.assertNotIn("ai_score", json.dumps(task["material"]), "with AI off, the rules' lists as before")
+        self.assertEqual(self.post("/api/rank", {"task_id": t["id"]})[0], 409)
+        self.assertEqual(self.ai.requests, [])
+
+    def test_settings_keep_keys_private(self):
+        out = self.setup_fake()
+        self.assertTrue(out["has_key"] and out["ready"])
+        self.assertNotIn(self.KEY, json.dumps(out))
+        self.assertNotIn(self.KEY, self.request("/api/ai")[2].decode())
+        self.assertNotIn(self.KEY, settings.AI_CONFIG_FILE.read_text())
+        self.assertEqual(json.loads(settings.AI_KEY_FILE.read_text()), {self.ai.url.split("/")[2]: self.KEY})
+        # a key belongs to its host: moving to another address doesn't take the key along
+        status, out = self.post("/api/ai", {"provider": "custom", "base_url": "https://example.org/v1", "model": "m"})
+        self.assertFalse(out["has_key"])
+        self.assertEqual(self.post("/api/ai", {"provider": "custom", "base_url": "http://example.org/v1", "model": "m"})[0],
+                         400, "plain http only on this computer")
+        self.assertEqual(self.post("/api/ai", {"provider": "openrouter", "model": "a model"})[0], 400)
+        status, out = self.post("/api/ai", {"provider": "openrouter"})
+        self.assertEqual((out["base_url"], out["model"], out["ready"]), ("https://openrouter.ai/api/v1", "openrouter/free", False))
+
+    def test_rank(self):
+        self.setup_fake()
+        t = self.task_with_material()
+        prompt_ids = self.ai_module.build_prompt(dict(t), "", self.app._ai_candidates(self.cache.task(t["id"])))[1]
+        last = sorted(prompt_ids)[-1]
+        self.ai.reply = ('```json\n{"ranking": [{"id": "%s", "score": 9, "reason": "The lab instructions."}, '
+                         '{"id": "c99", "score": 10, "reason": "made up"}, {"id": "c1", "score": 1, "reason": "x"}]}\n```' % last)
+        status, out = self.post("/api/rank", {"task_id": t["id"]})
+        self.assertEqual((status, out.get("needs_agreement")), (409, True), "asks before the first use")
+        self.assertIn("stays on this computer", out["note"])
+        self.assertEqual(self.ai.requests, [])
+        status, out = self.post("/api/rank", {"task_id": t["id"], "agree": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(out["material"]["main"][0]["ai_reason"], "The lab instructions.")
+        self.assertEqual(len(out["material"]["main"]), 1, "the made-up id is ignored")
+        self.assertEqual((out["model"], out["cached"]), ("small/model:free", False))
+        method, path, headers, body = self.ai.requests[0]
+        self.assertEqual((method, path, headers["Authorization"]), ("POST", "/v1/chat/completions", f"Bearer {self.KEY}"))
+        self.assertIn(t["name"], body["messages"][1]["content"])
+        # the same question again: the saved answer, no new request
+        status, out = self.post("/api/rank", {"task_id": t["id"]})
+        self.assertEqual((status, out["cached"], len(self.ai.requests)), (200, True, 1))
+        # failures: a plain message, never the key
+        self.ai.status, self.ai.error = 429, f"Rate limit for key {self.KEY}"
+        status, out = self.post("/api/rank", {"task_id": t["id"], "fresh": True})
+        self.assertEqual(status, 502)
+        self.assertIn("too many requests", out["error"])
+        self.assertNotIn(self.KEY, out["error"])
+        self.ai.status, self.ai.reply = 200, "Sorry, I can't help with that."
+        status, out = self.post("/api/rank", {"task_id": t["id"], "fresh": True})
+        self.assertEqual(status, 502)
+        self.assertIn("couldn't be read", out["error"])
+
+    def test_test_button_and_models(self):
+        self.setup_fake()
+        self.ai.reply = '{"ok": true}'
+        status, out = self.post("/api/ai/test", {})
+        self.assertEqual((status, out["model"]), (200, "small/model:free"))
+        status, out = self.request(f"/api/ai/models?provider=custom&base_url={self.ai.url}")[0:3:2]
+        models = json.loads(out)["models"]
+        self.assertEqual(models[0], {"id": "small/model:free", "free": True})
+        self.assertEqual(models[1]["free"], False)
+        self.assertEqual(len(models), 2, "models that don't write text are left out")
+
+    def test_parse_and_merge(self):
+        ai = self.ai_module
+        ids = {"c1": {"type": "file", "id": 1, "name": "a", "score": 100, "reasons": []},
+               "c2": {"type": "page", "url": "b", "name": "b", "score": 12, "reasons": []},
+               "c3": {"type": "page", "url": "c", "name": "c", "score": 11, "reasons": []}}
+        ranking = ai.parse_ranking('[{"id": "c2", "score": "8", "reason": "  the   PM "}, {"id": "c3", "score": 2}]', ids)
+        self.assertEqual(ranking, [("c2", 8.0, "the PM"), ("c3", 2.0, "")])
+        merged = ai.merge(list(ids.values()), ids, ranking, relevance.MAIN)
+        self.assertEqual([c["name"] for c in merged["main"]], ["b"])
+        self.assertEqual([c["name"] for c in merged["maybe"]], ["a"], "a sure rule hit stays; a low one goes")
+        with self.assertRaises(ai.AIError):
+            ai.parse_ranking("no json here", ids)
+        source = Path(ai.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("read_token", source, "the AI code never touches the Canvas token")
+        self.assertNotIn("settings.canvas", source)
 
 
 GOOD_TOKEN = "1234~" + "a" * 60

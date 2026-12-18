@@ -26,6 +26,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
+import ai
 import content
 import office
 import relevance
@@ -57,6 +58,7 @@ class App:
         self.cache, self.syncer, self.port = cache, syncer, port
         self.files = files
         self.groups = groups
+        self.ranker = ai.Ranker(cache)
         self.base_url = base_url or settings.BASE_URL
 
     # ---------- Canvas HTML ----------
@@ -223,6 +225,85 @@ class App:
             return HTTPStatus.CONFLICT, {"error": str(e)}
         return HTTPStatus.OK, {"ok": True, "group": group}
 
+    # ---------- AI ranking (optional) ----------
+    def api_ai(self, query, body=None):
+        return HTTPStatus.OK, ai.public_settings()
+
+    def api_ai_save(self, query, body=None):
+        body = body or {}
+        try:
+            ai.save_config(body.get("provider"), body.get("base_url"), body.get("model"),
+                           key=body.get("key"), forget_key=body.get("forget_key") is True)
+        except ai.AIError as e:
+            return HTTPStatus.BAD_REQUEST, {"error": str(e)}
+        return HTTPStatus.OK, ai.public_settings()
+
+    def api_ai_test(self, query, body=None):
+        try:
+            model, seconds = ai.test()
+        except ai.AIError as e:
+            return HTTPStatus.BAD_GATEWAY, {"error": str(e)}
+        return HTTPStatus.OK, {"ok": True, "model": model, "seconds": seconds}
+
+    def api_ai_models(self, query, body=None):
+        """The models the chosen service offers (OpenRouter's list needs no key)."""
+        cfg = ai.load_config()
+        provider = query.get("provider", [cfg["provider"]])[0]
+        preset = ai.PROVIDERS.get(provider) or {}
+        base = query.get("base_url", [None])[0] or (cfg["base_url"] if provider == cfg["provider"] else "") \
+            or preset.get("base_url")
+        try:
+            models = ai.Client(base, "", ai.key_for(base), timeout=30).models()
+        except ai.AIError as e:
+            return HTTPStatus.BAD_GATEWAY, {"error": str(e)}
+        return HTTPStatus.OK, {"models": models[:400]}
+
+    def _ai_candidates(self, task):
+        """The rules' candidates for a task, with module names and a line of page text for the AI."""
+        graph = self.cache.course_graph(task["course_id"])
+        material = relevance.suggest(task, graph, wide=True)
+        modules = {m["id"]: m["name"] for m in graph["modules"]}
+        where = {}
+        for it in graph["items"]:
+            key = ("file", it["content_id"]) if it["type"] == "File" else ("page", it["page_url"]) if it["type"] == "Page" else None
+            if key and modules.get(it["module_id"]):
+                where.setdefault(key, [])
+                if modules[it["module_id"]] not in where[key]:
+                    where[key].append(modules[it["module_id"]])
+        cands = material["all"][:ai.MAX_CANDIDATES]
+        bodies = self.cache.page_bodies(task["course_id"], [c["url"] for c in cands if c["type"] == "page"])
+        downloads = self.cache.downloads()
+        for c in cands:
+            key = ("file", c["id"]) if c["type"] == "file" else ("page", c["url"])
+            c["modules"] = where.get(key, [])
+            if c["type"] == "page":
+                text = " ".join(content.text(bodies.get(c["url"], "")).split())
+                c["excerpt"] = text[:ai.MAX_EXCERPT] + ("…" if len(text) > ai.MAX_EXCERPT else "")
+            else:
+                c["downloaded"] = c["id"] in downloads
+        return cands
+
+    def api_rank(self, query, body=None):
+        """Rank a task's material with the AI the user set up. The rules' lists stay if this fails."""
+        body = body or {}
+        task = self.cache.task(body.get("task_id") if isinstance(body.get("task_id"), int) else -1)
+        if not task:
+            return HTTPStatus.NOT_FOUND, {"error": "This task isn't in the app. Sync, then try again."}
+        settings_now = ai.public_settings()
+        if not settings_now["ready"]:
+            return HTTPStatus.CONFLICT, {"error": "Set up AI ranking in Settings first."}
+        if not settings_now["agreed"]:
+            if body.get("agree") is not True:
+                return HTTPStatus.CONFLICT, {"needs_agreement": True, "note": settings_now["note"]}
+            ai.agree(settings_now["base_url"])
+        raw = json.loads(task["raw"] or "{}")
+        try:
+            material, info = self.ranker.rank(dict(task), raw.get("description") or "", self._ai_candidates(task),
+                                              relevance.MAIN, fresh=body.get("fresh") is True)
+        except ai.AIError as e:
+            return HTTPStatus.BAD_GATEWAY, {"error": str(e)}
+        return HTTPStatus.OK, {"material": material, **info}
+
     def _downloaded(self, query):
         file_id = _int(query, "id")
         path = self.files.local_path(file_id) if self.files and file_id is not None else None
@@ -348,6 +429,7 @@ class App:
             "canvas_url": f"{task['html_url']}/submissions/{sub['user_id']}" if task["html_url"] and sub.get("user_id") else None,
         }
         out["material"] = relevance.suggest(task, self.cache.course_graph(task["course_id"]))
+        out["ai_ready"] = ai.public_settings()["ready"]
         downloads = self.cache.downloads()
         for c in out["material"]["main"] + out["material"]["maybe"]:
             if c["type"] == "file":
@@ -420,10 +502,12 @@ class App:
            "/api/file": api_file, "/api/updated": api_updated, "/api/hidden": api_hidden,
            "/api/search": api_search, "/api/syllabus": api_syllabus, "/api/quiz": api_quiz,
            "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people,
-           "/api/file/render": api_file_render, "/api/file/zip": api_file_zip}
+           "/api/file/render": api_file_render, "/api/file/zip": api_file_zip, "/api/ai": api_ai,
+           "/api/ai/models": api_ai_models}
     POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
-            "/api/people/fetch": api_fetch_people}
+            "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,
+            "/api/rank": api_rank}
 
 
 _FILE_ROUTE = re.compile(r"^/files/(\d+)/(view|image|zip/(\d+))$")

@@ -317,17 +317,43 @@ function materialRow(c, courseId) {
       el("a", { href }, c.name),
       c.locked ? el("span", { class: "muted" }, " · locked") : null,
       c.downloaded ? el("span", { class: "muted" }, " · downloaded") : null),
+    c.ai_reason ? el("div", { class: "why ai-why" }, `AI: ${c.ai_reason}`) : null,
     el("div", { class: "why" }, c.reasons.join(" · ")));
 }
 
-function materialPanel(t) {
-  const m = t.material;
-  return el("aside", { class: "material" },
+function materialPanel(t, ranked) {
+  const m = ranked ? ranked.material : t.material;
+  const panel = el("aside", { class: "material" });
+  const rerender = (r) => panel.replaceWith(materialPanel(t, r));
+  const rankWithAgreement = async (fresh) => {
+    const resp = await fetch("/api/rank", { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" },
+                                            body: JSON.stringify({ task_id: t.id, fresh }) });
+    const body = await resp.json().catch(() => ({}));
+    if (body.needs_agreement) {
+      if (!confirm(`${body.note}\n\nRank this task's material with AI?`)) return;
+      rerender(await post("/api/rank", { task_id: t.id, fresh, agree: true }));
+      return;
+    }
+    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+    rerender(body);
+  };
+  let aiBar = null;
+  if (ranked) {
+    aiBar = el("div", { class: "ai-bar" },
+      el("span", { class: "muted" }, `Ranked by ${ranked.model}${ranked.cached ? " (saved answer)" : ` in ${ranked.seconds} s`}. `),
+      button("Rules' order", () => rerender(null), "link"),
+      action("Ask again", () => rankWithAgreement(true), "link"));
+  } else if (t.ai_ready && (t.material.main.length || t.material.maybe.length)) {
+    aiBar = el("div", { class: "ai-bar" }, action("Rank with AI", () => rankWithAgreement(false)));
+  }
+  fill(panel,
     el("h2", {}, "Material for this task"),
+    aiBar,
     m.main.length ? el("ul", { class: "items" }, m.main.map((c) => materialRow(c, t.course_id)))
-                  : el("p", { class: "empty" }, "Nothing found that clearly belongs to this task."),
-    m.maybe.length ? el("details", {}, el("summary", {}, `Maybe related (${m.maybe.length})`),
+                  : el("p", { class: "empty" }, ranked ? "The AI didn't find anything that clearly belongs to this task." : "Nothing found that clearly belongs to this task."),
+    m.maybe.length ? el("details", { open: ranked && !m.main.length ? "" : null }, el("summary", {}, `Maybe related (${m.maybe.length})`),
                         el("ul", { class: "items" }, m.maybe.map((c) => materialRow(c, t.course_id)))) : null);
+  return panel;
 }
 
 async function renderTask(id) {
@@ -906,10 +932,93 @@ function renderSettings() {
       el("p", {}, "Connected to ", outLink(st.base_url, st.base_url), "."),
       st.setup?.token_from_env ? el("p", { class: "muted" }, "The token comes from the CANVAS_TOKEN environment variable.")
         : el("p", {}, button("Use a new token", () => { state.status.setup.needed = "new"; renderSetup(); }))),
+    aiSettings(),
     el("section", {},
       el("h2", {}, "Your data"),
       el("p", {}, "Removes the saved token, the cached courses, your downloads and everything else the app stores on this computer. Nothing in Canvas is changed."),
       el("p", {}, forget)));
+}
+
+// ---------- AI settings (optional) ----------
+function aiSettings() {
+  const box = el("section", { class: "ai-settings" }, el("h2", {}, "AI ranking (optional)"), el("p", { class: "muted" }, "Loading…"));
+  api("/api/ai").then((s) => fill(box, ...aiSettingsForm(s, box))).catch((e) => fill(box, el("p", { class: "error" }, e.message)));
+  return box;
+}
+
+function aiSettingsForm(s, box) {
+  const P = s.providers;
+  const provider = el("select", { "aria-label": "AI provider" },
+    Object.entries(P).map(([id, p]) => el("option", { value: id, selected: id === s.provider ? "" : null }, p.label)));
+  const baseUrl = el("input", { type: "url", class: "wide", placeholder: "https://…/v1", "aria-label": "Address" });
+  const models = el("datalist", { id: "ai-models" });
+  const model = el("input", { type: "text", class: "wide", list: "ai-models", "aria-label": "Model", spellcheck: "false" });
+  const key = el("input", { type: "password", class: "wide", autocomplete: "off", "aria-label": "Key", spellcheck: "false" });
+  const fields = el("div", { class: "ai-fields" });
+  const result = el("p", { class: "muted ai-result" });
+  const note = el("p", { class: "muted small" });
+  const freeList = el("div", { class: "ai-models" });
+
+  const fillFields = () => {
+    const id = provider.value, p = P[id];
+    const same = id === s.provider;
+    baseUrl.value = same && s.base_url ? s.base_url : p.base_url || "";
+    model.value = same && s.model ? s.model : p.model || "";
+    key.value = "";
+    key.placeholder = same && s.has_key ? "A key is saved. Paste a new one to replace it." : "Paste your key";
+    fill(freeList);
+    note.textContent = s.note.replace(/^Ranking a task/, "With AI on, ranking a task");
+    if (id === "off") { fill(fields, el("p", { class: "muted" }, "The app uses its own rules only. Nothing is sent anywhere.")); return; }
+    fill(fields,
+      p.note ? el("p", { class: "muted" }, p.note) : null,
+      el("label", {}, el("span", {}, "Address"), baseUrl),
+      el("label", {}, el("span", {}, "Model"), model, models),
+      el("p", {}, action(id === "openrouter" ? "List the free models" : "List the models", async () => {
+        const params = new URLSearchParams({ provider: id, base_url: baseUrl.value });
+        const r = await api(`/api/ai/models?${params}`);
+        const shown = id === "openrouter" ? r.models.filter((m) => m.free) : r.models;
+        fill(models, shown.map((m) => el("option", { value: m.id })));
+        fill(freeList, shown.length
+          ? el("ul", { class: "plain" }, shown.slice(0, 40).map((m) => el("li", {},
+              el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); model.value = m.id; } }, m.id))))
+          : el("p", { class: "muted" }, "No models found."));
+      }, "link")),
+      freeList,
+      p.key === "none" ? null : el("label", {}, el("span", {}, p.key === "optional" ? "Key (if it needs one)" : "Key"), key),
+      s.key_from_env ? el("p", { class: "muted" }, "The key comes from the CANVAS_AI_KEY environment variable.") : null,
+      p.key_url ? el("p", { class: "muted" }, "Get a key at ", outLink(p.key_url, p.key_url),
+                     id === "openrouter" ? ". A free account is enough for the free models." : ".") : null,
+      same && s.has_key && !s.key_from_env ? el("p", {}, action("Forget the saved key", async () => {
+        s = await post("/api/ai", { provider: id, base_url: baseUrl.value, model: model.value, forget_key: true });
+        fillFields(); result.textContent = "The key was removed.";
+      }, "link")) : null);
+  };
+  provider.addEventListener("change", fillFields);
+  fillFields();
+
+  const save = async () => {
+    s = await post("/api/ai", { provider: provider.value, base_url: baseUrl.value, model: model.value, key: key.value || null });
+    fillFields();
+  };
+  return [
+    el("h2", {}, "AI ranking (optional)"),
+    el("p", {}, "The app finds a task's material with its own rules. If you like, an AI can also put that material in order and say why, when you press “Rank with AI” on a task."),
+    el("label", {}, el("span", {}, "Provider"), provider),
+    fields,
+    el("p", { class: "toolbar" },
+      action("Save", async () => { await save(); result.textContent = provider.value === "off" ? "AI ranking is off." : "Saved."; }, "primary"),
+      action("Save and test", async () => {
+        await save();
+        if (provider.value === "off") { result.textContent = "AI ranking is off."; return; }
+        result.textContent = "Asking the AI a small question…";
+        try {
+          const r = await post("/api/ai/test", {});
+          result.textContent = `It works: ${r.model} answered in ${r.seconds} s.`;
+        } catch (e) { result.textContent = ""; throw e; }
+      })),
+    result,
+    note,
+  ];
 }
 
 // ---------- grades ----------
