@@ -62,7 +62,25 @@ Three folders, side by side (they import each other by relative path, so don't m
   started in the sandbox can't be opened in the user's browser.
 - `canvas-mcp` tests: `.venv\Scripts\python.exe test_server.py --offline` (needs its `.venv`; not created
   on this machine yet).
-- No live Canvas test has been run yet: there's no token saved on this machine.
+- A token is saved on this machine (`%USERPROFILE%\.canvas_token`), so live syncs work. To try the page,
+  use the `canvas-app` entry in `.claude/launch.json` (built-in browser preview, `--no-sync`).
+
+## What real Canvas (Chalmers) is like
+
+Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas in `test_app.py` close to this.
+
+- Old enrollments stay `active` for years, and term `end_at` is set about two years after the term starts.
+  Canvas alone never calls an old course finished, so `sync.is_finished` also goes by dates.
+- Most courses hide the **Files area** (`courses/:id/files` gives 403) and the **Pages list** (404). The
+  material is in **modules**. `folders` and single files (`courses/:id/files/:file_id`) still work, but
+  `folders/:id/files` doesn't. So the sync fetches each module-linked file on its own. That's most of the
+  sync time (about 37 s for 9 current courses).
+- Module items include only the file's name, not its size or dates.
+- External-tool tasks (Möbius) never get a submission state in Canvas, so they stay "to do" after their
+  due date, even when they're locked.
+- Other endpoints that worked in the old `previous-work` project and may be useful later:
+  `users/self/missing_submissions`, `planner/items`, `announcements?context_codes[]=course_N` (across
+  courses), `users/self/activity_stream/summary`.
 
 ## Status
 
@@ -70,21 +88,39 @@ _Last updated: 2026-12-18_
 
 **Done**
 - GOAL.md written with the user.
-- canvas-app first version:
-  - syncs courses (current and finished) and tasks with the student's status and grade;
-  - **Upcoming** view, a page per course, Sync button with status;
-  - 14 offline tests pass on Python 3.12 and 3.9.
+- canvas-app:
+  - syncs courses, tasks (with your status and grade), modules with items, pages, file details and
+    announcements, in one transaction per course. Parts closed to students are noted on the course page;
+    files and pages linked from modules are listed instead;
+  - finished courses are worked out from dates too (see above), fetched once, and fetched again once when
+    `sync.SYNC_VERSION` goes up;
+  - **Upcoming** view with recent announcements; course page with tabs Tasks / Modules / Pages / Files /
+    Announcements; Sync button with status;
+  - 23 offline tests pass on Python 3.12 and 3.9;
+  - checked against real Canvas and in the browser (2026-12-18). That check found and fixed a bug where
+    lists showed as "[object HTMLElement]".
+- Git repository set up (branch `main`, no remote yet).
+- `previous-work/` looked through: nothing worth copying (the useful endpoints are listed above). It's
+  ignored by git. The user still has to say whether to delete it for good (moving it to the Recycle Bin
+  didn't work from the agent sandbox). Everything in it is on GitHub (`Vacannot/canvas-adapter`), except
+  its `.env`, whose token was copied to `.canvas_token`.
 
-**Not yet checked**
-- Against real Canvas.
-- How the page looks in a browser.
+**Decisions made by the agent (check with the user if in doubt)**
+- A course counts as finished when its term started more than 365 days ago (`sync.FINISHED_AFTER`).
+- Announcement HTML is stored but not sent to the page; the page shows a plain-text excerpt. Showing HTML
+  safely comes with the task detail page.
+- File download URLs are not stored (they carry a `verifier`); file names link to the file in Canvas until
+  downloads exist.
 
 **Next, easiest first**
-1. Sync more of each course's structure: modules (with items), pages (titles), file lists (name, size,
-   date, folder), announcements. Add cache tables, and use the same per-course transaction pattern.
-2. Task detail page: description (convert to Markdown/HTML safely), rubric, your submission and feedback.
-3. Groups and people pages, with Join/Leave (the only writes; the client will need to send POST requests
+1. Task detail page: description (convert to Markdown/HTML safely), rubric, your submission and feedback.
+   The same safe-HTML step can show announcements and pages in full.
+2. Groups and people pages, with Join/Leave (the only writes; the client will need to send POST requests
    for these two only).
-4. Rule-based "relevant files for this task": files the task links to, same module or week, matching names.
-5. Download a file on request into `data/`, show it in the app, and mark files Canvas has updated.
-6. Optional AI ranking: one shared interface over the providers listed above.
+3. Rule-based "relevant files for this task": files the task links to, same module or week, matching names.
+   Modules are cached now, so "same module" is a join on `module_items`.
+4. Download a file on request into `data/`, show it in the app, and mark files Canvas has updated
+   (compare `files.updated_at`/`modified_at` with the downloaded copy).
+5. Optional AI ranking: one shared interface over the providers listed above.
+6. Possibly faster sync: fetch module-linked files a few at a time within a course, or skip files whose
+   module item hasn't changed.

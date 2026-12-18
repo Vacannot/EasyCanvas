@@ -42,11 +42,25 @@ class App:
             return HTTPStatus.BAD_REQUEST, {"error": "course_id must be a number"}
         return HTTPStatus.OK, {"tasks": self.cache.tasks(int(course) if course else None)}
 
+    def api_material(self, query):
+        course = query.get("course_id", [""])[0]
+        if not course.isdigit():
+            return HTTPStatus.BAD_REQUEST, {"error": "course_id must be a number"}
+        return HTTPStatus.OK, self.cache.material(int(course))
+
+    def api_announcements(self, query):
+        limit = query.get("limit", ["50"])[0]
+        if not limit.isdigit():
+            return HTTPStatus.BAD_REQUEST, {"error": "limit must be a number"}
+        since = query.get("since", [None])[0]
+        return HTTPStatus.OK, {"announcements": self.cache.announcements(since, min(int(limit), 500))}
+
     def api_sync(self, query):
         started = self.syncer.start()
         return HTTPStatus.ACCEPTED, {"started": started, "sync": self.syncer.status()}
 
-    GET = {"/api/status": api_status, "/api/courses": api_courses, "/api/tasks": api_tasks}
+    GET = {"/api/status": api_status, "/api/courses": api_courses, "/api/tasks": api_tasks,
+           "/api/material": api_material, "/api/announcements": api_announcements}
     POST = {"/api/sync": api_sync}
 
 

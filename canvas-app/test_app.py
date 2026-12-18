@@ -32,6 +32,15 @@ class FakeCanvas:
         self.data = data
         self.calls = []
 
+    def get(self, path, params=None):
+        self.calls.append(path)
+        value = self.data.get(path)
+        if value is None:
+            raise CanvasError(404, "https://canvas.example/api/v1/" + path, "not found")
+        if isinstance(value, Exception):
+            raise value
+        return value
+
     def get_all(self, path, params=None):
         key = path + ("?completed" if (params or {}).get("enrollment_state") == "completed" else "")
         self.calls.append(key)
@@ -67,6 +76,41 @@ def canvas_data():
         ],
         "courses/2/assignments": CanvasError(403, "https://canvas.example/api/v1/courses/2/assignments", "closed"),
         "courses/3/assignments": [assignment(31, "Old hand-in", sub={"workflow_state": "graded", "grade": "Pass"})],
+        "courses/1/modules": [
+            {"id": 501, "name": "Week 1", "position": 1, "items_count": 5, "items": [
+                {"id": 601, "position": 1, "title": "Lecture 1 slides", "type": "File", "content_id": 701},
+                {"id": 604, "position": 3, "title": "Exercises.pdf", "type": "File", "content_id": 703},
+                {"id": 605, "position": 4, "title": "Old notes.pdf", "type": "File", "content_id": 704},
+                {"id": 606, "position": 5, "title": "Lab rules", "type": "Page", "page_url": "lab-rules"},
+                {"id": 602, "position": 2, "title": "Hand-in 1", "type": "Assignment", "content_id": 11,
+                 "content_details": {"due_at": "2026-12-20T22:59:00Z", "points_possible": 10}},
+            ]},
+            {"id": 502, "name": "Week 2", "position": 2, "items_count": 1},  # big module: items come separately
+        ],
+        "courses/1/modules/502/items": [
+            {"id": 603, "position": 1, "title": "Reading guide", "type": "Page", "page_url": "reading-guide",
+             "content_details": {"locked_for_user": True}},
+        ],
+        "courses/1/pages": [
+            {"url": "reading-guide", "page_id": 801, "title": "Reading guide", "updated_at": "2026-11-01T10:00:00Z"},
+            {"url": "start", "page_id": 802, "title": "Start here", "front_page": True},
+        ],
+        "courses/1/folders": [
+            {"id": 901, "full_name": "course files"},
+            {"id": 902, "full_name": "course files/Lectures"},
+        ],
+        "courses/1/files": [
+            {"id": 701, "folder_id": 902, "display_name": "Lecture 1.pdf", "size": 123456,
+             "content-type": "application/pdf", "updated_at": "2026-09-02T08:00:00Z",
+             "url": "https://canvas.example/files/701/download?download_frd=1&verifier=SECRET"},
+            {"id": 702, "folder_id": 901, "display_name": "Syllabus.pdf", "size": 2000},
+        ],
+        "courses/1/files/703": {"id": 703, "folder_id": 902, "display_name": "Exercises.pdf", "size": 999,
+                                "updated_at": "2026-10-01T08:00:00Z"},
+        "courses/1/discussion_topics": [
+            {"id": 1001, "title": "Welcome", "posted_at": "2026-09-01T08:00:00Z",
+             "author": {"display_name": "Teacher"}, "message": "<p>Hello <b>class</b>!</p>" + "x" * 500},
+        ],
     }
 
 
@@ -117,6 +161,82 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(tasks[11]["hand_in"], ["online_upload"])
         ordered = [t["id"] for t in self.cache.tasks(1)]
         self.assertEqual(ordered[:2], [16, 11], "dated tasks first, earliest first")
+
+    def test_course_material(self):
+        self.syncer.run()
+        m = self.cache.material(1)
+        self.assertEqual([x["name"] for x in m["modules"]], ["Week 1", "Week 2"])
+        self.assertEqual([i["title"] for i in m["modules"][0]["items"]],
+                         ["Lecture 1 slides", "Hand-in 1", "Exercises.pdf", "Old notes.pdf", "Lab rules"])
+        self.assertEqual(m["modules"][0]["items"][1]["due_at"], "2026-12-20T22:59:00Z")
+        week2 = m["modules"][1]["items"]
+        self.assertEqual([i["page_url"] for i in week2], ["reading-guide"], "big module's items fetched")
+        self.assertTrue(week2[0]["locked"])
+        self.assertEqual([p["title"] for p in m["pages"]], ["Start here", "Lab rules", "Reading guide"],
+                         "front page first; pages only linked from modules too")
+        files = {f["name"]: f for f in m["files"]}
+        self.assertEqual(set(files), {"Lecture 1.pdf", "Syllabus.pdf", "Exercises.pdf", "Old notes.pdf"})
+        self.assertEqual(files["Exercises.pdf"]["size"], 999, "module file fetched on its own")
+        self.assertEqual(files["Exercises.pdf"]["folder"], "Lectures")
+        self.assertTrue(files["Old notes.pdf"]["locked"], "a file Canvas won't show is listed as locked")
+        self.assertNotIn("courses/1/files/701", self.fake.calls, "files already listed aren't fetched again")
+        self.assertEqual(files["Lecture 1.pdf"]["folder"], "Lectures")
+        self.assertEqual(files["Syllabus.pdf"]["folder"], "")
+        self.assertEqual(files["Lecture 1.pdf"]["content_type"], "application/pdf")
+        ann = m["announcements"][0]
+        self.assertEqual(ann["author"], "Teacher")
+        self.assertTrue(ann["excerpt"].startswith("Hello class!"))
+        self.assertLessEqual(len(ann["excerpt"]), sync.EXCERPT_CHARS + 1)
+        self.assertEqual([c for c in self.cache.courses() if c["id"] == 1][0]["notes"], [])
+
+    def test_html_text(self):
+        self.assertEqual(sync.html_text("<p>One <b>bold</b>!</p><p>Two</p><script>x()</script>&amp; more"),
+                         "One bold! Two & more")
+        self.assertEqual(sync.html_text(None), "")
+
+    def test_closed_area_is_noted_and_the_rest_kept(self):
+        self.fake.data["courses/1/files"] = CanvasError(403, "https://canvas.example/api/v1/courses/1/files")
+        self.fake.data["courses/1/folders"] = CanvasError(403, "https://canvas.example/api/v1/courses/1/folders")
+        self.syncer.run()
+        course = [c for c in self.cache.courses() if c["id"] == 1][0]
+        self.assertIsNone(course["error"])
+        self.assertTrue(any("Files" in n for n in course["notes"]))
+        m = self.cache.material(1)
+        self.assertEqual(sorted(f["name"] for f in m["files"]), ["Exercises.pdf", "Lecture 1 slides", "Old notes.pdf"],
+                         "files linked from modules are still listed")
+        self.assertEqual(len(m["modules"]), 2)
+
+    def test_area_error_keeps_earlier_material(self):
+        self.syncer.run()
+        self.fake.data["courses/1/pages"] = CanvasError(500, "https://canvas.example/api/v1/courses/1/pages")
+        self.syncer.run()
+        course = [c for c in self.cache.courses() if c["id"] == 1][0]
+        self.assertIn("500", course["error"])
+        m = self.cache.material(1)
+        self.assertEqual(len(m["pages"]), 3)
+        self.assertEqual(len(m["files"]), 4)
+
+    def test_finished_course_refetched_when_sync_grows(self):
+        self.syncer.run()
+        with self.cache.connect() as db:  # as if synced by the older app, which only fetched tasks
+            db.execute("UPDATE course_sync SET sync_version = 1 WHERE course_id = 3")
+        self.syncer.run()
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/3/assignments"), 2)
+        self.assertEqual(self.fake.calls.count("courses/3/modules"), 2)
+
+    def test_old_cache_file_gets_new_columns(self):
+        import sqlite3
+        path = Path(self.tmp.name) / "old.sqlite3"
+        db = sqlite3.connect(str(path))
+        db.execute("CREATE TABLE course_sync (course_id INTEGER PRIMARY KEY, synced_at REAL, error TEXT)")
+        db.execute("INSERT INTO course_sync VALUES (3, 1.0, NULL)")
+        db.commit()
+        db.close()
+        old = Cache(path)
+        with old.connect() as conn:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(course_sync)")}
+        self.assertTrue({"sync_version", "notes"} <= cols)
 
     def test_one_course_failing_keeps_the_rest(self):
         self.syncer.run()
@@ -210,6 +330,24 @@ class ServerTests(unittest.TestCase):
         one = json.loads(self.request("/api/tasks?course_id=3")[2])["tasks"]
         self.assertEqual([t["id"] for t in one], [31])
         self.assertEqual(self.request("/api/tasks?course_id=x")[0], 400)
+
+    def test_material(self):
+        status, _, body = self.request("/api/material?course_id=1")
+        self.assertEqual(status, 200)
+        m = json.loads(body)
+        self.assertEqual(len(m["modules"]), 2)
+        self.assertEqual(len(m["files"]), 4)
+        self.assertNotIn(b"verifier", body, "file download links stay out of the API")
+        self.assertNotIn(b"<b>", body, "announcement HTML isn't sent to the page yet")
+        self.assertEqual(self.request("/api/material")[0], 400)
+        self.assertEqual(json.loads(self.request("/api/material?course_id=999")[2])["modules"], [])
+
+    def test_announcements(self):
+        anns = json.loads(self.request("/api/announcements")[2])["announcements"]
+        self.assertEqual([a["title"] for a in anns], ["Welcome"])
+        self.assertEqual(anns[0]["course_code"], "MVE001")
+        self.assertEqual(json.loads(self.request("/api/announcements?since=2027-01-01")[2])["announcements"], [])
+        self.assertEqual(self.request("/api/announcements?limit=x")[0], 400)
 
     def test_status(self):
         body = json.loads(self.request("/api/status")[2])

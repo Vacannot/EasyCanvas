@@ -51,3 +51,24 @@ section h2 { font-size: 1rem; margin: 0 0 .5rem; color: var(--muted); font-weigh
 .s-graded { color: var(--green); } .s-excused, .s-offline { color: var(--grey); }
 .overdue { color: var(--red); }
 .empty { padding: 1rem; color: var(--muted); }
+
+.tabs { display: flex; gap: .2rem; border-bottom: 1px solid var(--line); margin-bottom: 1.2rem; }
+.tabs a { padding: .4rem .8rem; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs a:hover { color: var(--text); text-decoration: none; }
+.tabs a.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.note { font-size: .9rem; color: var(--muted); background: var(--panel); border: 1px solid var(--line);
+        border-radius: 8px; padding: .5rem .9rem; }
+.excerpt { font-size: .9rem; margin-top: .2rem; }
+
+ul.items { list-style: none; margin: 0; padding: .3rem 0; background: var(--panel); border: 1px solid var(--line);
+           border-radius: 8px; }
+ul.items li { padding: .3rem .9rem; }
+ul.items li + li { border-top: 1px solid var(--line); }
+ul.items li.subheader { font-weight: 600; color: var(--muted); font-size: .85rem; }
+ul.items .kind { display: inline-block; min-width: 6.5rem; font-size: .8rem; color: var(--muted); }
+
+table.files { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line);
+              border-radius: 8px; font-size: .92rem; }
+table.files td { padding: .35rem .9rem; border-top: 1px solid var(--line); }
+table.files tr:first-child td { border-top: 0; }
+table.files td.num { text-align: right; white-space: nowrap; color: var(--muted); width: 1%; }

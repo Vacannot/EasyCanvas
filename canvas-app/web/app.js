@@ -1,7 +1,12 @@
 "use strict";
 // Canvas study app: everything here reads the local cache through the app's own API, so it's instant.
 
-const state = { courses: [], tasks: [], showDone: false, wasSyncing: false };
+const state = { courses: [], tasks: [], announcements: [], material: {}, showDone: false, wasSyncing: false };
+
+const TABS = [["tasks", "Tasks"], ["modules", "Modules"], ["pages", "Pages"], ["files", "Files"],
+              ["news", "Announcements"]];
+const ITEM_TEXT = { File: "File", Page: "Page", Assignment: "Assignment", Quiz: "Quiz", Discussion: "Discussion",
+                    ExternalUrl: "Link", ExternalTool: "External tool" };
 
 const STATUS_TEXT = {
   todo: "to do", missing: "missing", submitted: "handed in", graded: "graded",
@@ -49,6 +54,22 @@ function relative(iso) {
   const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
   if (Math.abs(days) < 1) return rtf.format(Math.round(days * 24), "hour");
   return rtf.format(Math.round(days), "day");
+}
+
+function fmtDay(iso) {
+  return iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
+}
+
+function fmtSize(bytes) {
+  if (bytes === null || bytes === undefined) return "";
+  const units = ["B", "KB", "MB", "GB"];
+  let i = 0, n = bytes;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+  return `${i ? n.toFixed(n < 10 ? 1 : 0) : n} ${units[i]}`;
+}
+
+function outLink(url, text) {
+  return url ? el("a", { href: url, target: "_blank", rel: "noopener" }, text) : text;
 }
 
 function num(x) { return Number.isInteger(x) ? String(x) : String(Math.round(x * 100) / 100); }
@@ -128,6 +149,8 @@ function renderUpcoming() {
     group("Later", later, true),
     group("No due date", undated, true),
     group("Done", done, true),
+    state.announcements.length ? el("section", {}, el("h2", {}, "Announcements, last 14 days"),
+                                   state.announcements.map((a) => announcementCard(a, true))) : null,
   ].filter(Boolean);
   fill(document.getElementById("main"),
     el("h1", {}, "Upcoming"),
@@ -136,38 +159,125 @@ function renderUpcoming() {
       state.courses.length ? "Nothing to do right now." : "No data yet: wait for the first sync to finish."));
 }
 
-function renderCourse(id) {
-  const course = state.courses.find((c) => c.id === id);
-  if (!course) {
-    fill(document.getElementById("main"),el("p", { class: "empty" }, "Course not found."));
-    return;
-  }
-  const tasks = state.tasks.filter((t) => t.course_id === id);
+function announcementCard(a, withCourse) {
+  return el("div", { class: "task" },
+    el("div", {},
+      el("div", { class: "name" }, outLink(a.html_url, a.title)),
+      el("div", { class: "meta" },
+        withCourse ? el("span", {}, a.course_code || a.course_name) : null,
+        el("span", { title: a.posted_at || "" }, a.posted_at ? `${fmtDate(a.posted_at)} (${relative(a.posted_at)})` : ""),
+        a.author ? el("span", {}, a.author) : null),
+      a.excerpt ? el("div", { class: "excerpt" }, a.excerpt) : null));
+}
+
+function renderTasksTab(tasks) {
   const open = tasks.filter((t) => OPEN.has(t.status));
   const done = tasks.filter((t) => !OPEN.has(t.status));
-  fill(document.getElementById("main"),
+  return [group("To do", open, false),
+          group("Handed in, graded or not in Canvas", done, false),
+          tasks.length ? null : el("p", { class: "empty" }, "No graded tasks in this course.")];
+}
+
+function renderModulesTab(m) {
+  if (!m.modules.length) return el("p", { class: "empty" }, "No modules in this course.");
+  return m.modules.map((mod) => el("section", { class: "module" },
+    el("h2", {}, mod.name, mod.unlock_at && new Date(mod.unlock_at) > Date.now()
+      ? el("span", { class: "muted" }, ` · opens ${fmtDay(mod.unlock_at)}`) : null),
+    mod.items.length ? el("ul", { class: "items" }, mod.items.map((it) => it.type === "SubHeader"
+      ? el("li", { class: "subheader", style: `padding-left:${0.9 + it.indent * 1.2}rem` }, it.title)
+      : el("li", { style: `padding-left:${0.9 + it.indent * 1.2}rem` },
+          el("span", { class: "kind" }, ITEM_TEXT[it.type] || it.type),
+          outLink(it.type === "ExternalUrl" ? it.external_url : it.html_url, it.title),
+          it.due_at ? el("span", { class: "muted" }, ` · due ${fmtDate(it.due_at)}`) : null,
+          it.locked ? el("span", { class: "muted" }, " · locked") : null)))
+      : el("p", { class: "empty" }, "Empty module.")));
+}
+
+function renderPagesTab(m) {
+  if (!m.pages.length) return el("p", { class: "empty" }, "No pages in this course.");
+  return el("ul", { class: "items" }, m.pages.map((p) => el("li", {},
+    outLink(p.html_url, p.title),
+    p.front_page ? el("span", { class: "muted" }, " · front page") : null,
+    p.updated_at ? el("span", { class: "muted" }, ` · updated ${fmtDay(p.updated_at)}`) : null,
+    p.locked ? el("span", { class: "muted" }, " · locked") : null)));
+}
+
+function renderFilesTab(m, course) {
+  if (!m.files.length) return el("p", { class: "empty" }, "No files in this course.");
+  const byFolder = new Map();
+  for (const f of m.files) {
+    const key = f.folder || "";
+    if (!byFolder.has(key)) byFolder.set(key, []);
+    byFolder.get(key).push(f);
+  }
+  return [...byFolder].map(([folder, files]) => el("section", {},
+    el("h2", {}, folder || "Top folder", el("span", { class: "muted" }, ` (${files.length})`)),
+    el("table", { class: "files" }, el("tbody", {}, files.map((f) => el("tr", { class: f.locked ? "muted" : null },
+      el("td", {}, f.locked || !course.html_url ? f.name : outLink(`${course.html_url}/files/${f.id}`, f.name),
+         f.locked ? " (locked)" : ""),
+      el("td", { class: "num" }, fmtSize(f.size)),
+      el("td", { class: "num", title: f.updated_at || "" }, fmtDay(f.modified_at || f.updated_at))))))));
+}
+
+function renderNewsTab(m) {
+  if (!m.announcements.length) return el("p", { class: "empty" }, "No announcements in this course.");
+  return m.announcements.map((a) => announcementCard(a, false));
+}
+
+async function renderCourse(id, tab) {
+  const main = document.getElementById("main");
+  const course = state.courses.find((c) => c.id === id);
+  if (!course) {
+    fill(main, el("p", { class: "empty" }, "Course not found."));
+    return;
+  }
+  const head = [
     el("h1", {}, course.name),
     el("div", { class: "toolbar muted" },
       course.term ? el("span", {}, course.term) : null,
-      course.html_url ? el("a", { href: course.html_url, target: "_blank", rel: "noopener" }, "Open in Canvas") : null,
+      outLink(course.html_url, "Open in Canvas"),
       course.error ? el("span", { class: "error" }, `Last sync failed: ${course.error}`) : null),
-    group("To do", open, false),
-    group("Handed in, graded or not in Canvas", done, false),
-    tasks.length ? null : el("p", { class: "empty" }, "No graded tasks in this course."));
+    el("div", { class: "tabs" }, TABS.map(([key, label]) =>
+      el("a", { href: `#/course/${id}/${key}`, class: key === tab ? "active" : null }, label))),
+  ];
+  if (tab === "tasks") {
+    fill(main, head, renderTasksTab(state.tasks.filter((t) => t.course_id === id)));
+    return;
+  }
+  if (!state.material[id]) {
+    fill(main, head, el("p", { class: "muted" }, "Loading…"));
+    try {
+      state.material[id] = await api(`/api/material?course_id=${id}`);
+    } catch (e) {
+      fill(main, head, el("p", { class: "error" }, `Could not load: ${e.message}`));
+      return;
+    }
+    if (location.hash !== `#/course/${id}/${tab}`) return; // the user moved on meanwhile
+  }
+  const m = state.material[id];
+  const notes = (course.notes || []).filter((n) => (tab === "files" && n.includes("Files")) ||
+                                                   (tab === "pages" && n.includes("Pages")));
+  const body = { modules: renderModulesTab, pages: renderPagesTab, files: renderFilesTab, news: renderNewsTab }[tab](m, course);
+  fill(main, head, notes.map((n) => el("p", { class: "note" }, n)), body);
 }
 
 function route() {
-  const m = location.hash.match(/^#\/course\/(\d+)/);
+  const m = location.hash.match(/^#\/course\/(\d+)(?:\/(\w+))?/);
   const id = m ? Number(m[1]) : null;
+  const tab = m && TABS.some(([key]) => key === m[2]) ? m[2] : "tasks";
   renderCourses(id);
-  if (id === null) renderUpcoming(); else renderCourse(id);
+  if (id === null) renderUpcoming(); else renderCourse(id, tab);
 }
 
 // ---------- data and sync ----------
 async function load() {
-  const [c, t] = await Promise.all([api("/api/courses"), api("/api/tasks")]);
+  const since = new Date(Date.now() - 14 * 86400000).toISOString();
+  const [c, t, a] = await Promise.all([api("/api/courses"), api("/api/tasks"),
+                                       api(`/api/announcements?since=${encodeURIComponent(since)}&limit=20`)]);
   state.courses = c.courses;
   state.tasks = t.tasks;
+  state.announcements = a.announcements;
+  state.material = {}; // fetched again per course when shown
   route();
 }
 
