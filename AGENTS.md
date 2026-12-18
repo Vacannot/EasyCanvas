@@ -14,7 +14,8 @@ Three folders, side by side (they import each other by relative path, so don't m
 | `canvas-downloader/` | Downloads a whole Canvas course to disk. Its `canvas_api.py` (`Canvas` client) is shared by the other two | done, stable |
 | `canvas-mcp/` | Read-only MCP server that lets the Claude desktop app read Canvas. Has the file readers (PDF, Word, PowerPoint, Excel, MATLAB, zip) and the page-to-Markdown conversion (`html_to_markdown`) we want to reuse | done, stable |
 
-`SETUP.md` is the user guide for the Claude server. Each folder has its own README.
+Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md` for the Claude server,
+`canvas-app/LINUX.md` for the study app on Linux).
 
 ## How canvas-app works
 

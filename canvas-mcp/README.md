@@ -1,6 +1,7 @@
 # Canvas MCP server (Chalmers)
 
 Lets the Claude desktop app read your Chalmers Canvas courses at https://canvas.chalmers.se.
+To install it, follow [SETUP.md](SETUP.md).
 It is **read-only**: it can only make GET requests (a guard refuses anything else), so nothing can be
 submitted, posted, edited or deleted.
 
