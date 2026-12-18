@@ -24,6 +24,9 @@ Three folders, side by side (they import each other by relative path, so don't m
 - `web/` is a plain HTML/CSS/JS page (no framework, no build step). It switches views with the URL hash
   (`#/`, `#/course/<id>`).
 - `settings.py` holds the settings (environment variables) and reads the token (`%USERPROFILE%\.canvas_token`).
+  With no token (or an expired one) the page shows a setup screen that checks a pasted token with Canvas
+  and saves it; the Canvas address it saves goes to `data/settings.json`.
+- Search is an FTS5 table (`search` in `cache.py`), rebuilt per course inside the sync's transaction.
 
 ## Rules and decisions (from the user)
 
@@ -66,6 +69,9 @@ Three folders, side by side (they import each other by relative path, so don't m
   on this machine yet).
 - A token is saved on this machine (`%USERPROFILE%\.canvas_token`), so live syncs work. To try the page,
   use the `canvas-app` entry in `.claude/launch.json` (built-in browser preview, `--no-sync`).
+  `canvas-app-fresh` (port 8766) starts with an empty profile in `canvas-app/data-fresh/` (gitignored) to try
+  the first start and "Forget my data" without touching the real token and data.
+- `python test_live.py [--all]` checks the real Canvas endpoints, read-only. Run it after Canvas updates.
 
 ## What real Canvas (Chalmers) is like
 
@@ -80,6 +86,11 @@ Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas 
 - The course list has no `html_url`; the app builds `<base>/courses/<id>`.
 - Pictures in pages are often SVG, and their links carry a `verifier` (stripped by the app).
 - Module items include only the file's name, not its size or dates.
+- Canvas answers in about 1 s per request (sometimes much slower), and answers occasionally stall mid-way:
+  `canvas_api` now retries those. Per-file detail requests were most of a sync, so known files are asked
+  about again only every 3 days (`sync.FILE_REFRESH`), downloaded ones on every sync.
+- Course totals: `courses?include[]=total_scores` gives `computed_current_score` in the enrollment; courses
+  with `hide_final_grades` give nothing (several Chalmers courses do).
 - External-tool tasks (Möbius) never get a submission state in Canvas. When they're locked and past due
   the app calls them "closed".
 - Other endpoints that worked in the old `previous-work` project and may be useful later:
@@ -107,7 +118,19 @@ _Last updated: 2026-12-18_
     "Show in folder". Updated files are marked; fetching the new version keeps the old copy, renamed.
   - 1.7 Locked, past-due external-tool tasks show as "closed". Tasks and courses can be hidden (only in
     the app).
-  - 45 offline tests pass on Python 3.12 and 3.9. Checked against real Canvas and in the browser.
+  - Checked against real Canvas and in the browser.
+- **Tier 2 of PLAN.md, all steps (2026-12-18):**
+  - 2.1 Setup screen (paste a token, checked with `users/self`; Canvas address for other schools), shown
+    again when the token expires. `start.bat` / `start.command`, which check for Python 3.9+. Settings page
+    with "Forget my data". A second start just opens the page. README "Get started" for classmates.
+  - 2.2 Each course's lists fetched in parallel; known files skipped (see above). Normal sync 12–17 s. The
+    page shows progress per course and stage, fills in during the first sync, and shows each course's sync
+    time. First full sync of 26 courses: about 2.5 minutes.
+  - 2.3 Search (header box, `/`), with highlights, grouped by type, "this course only", arrow keys. 1–6 ms.
+  - 2.4 `#/grades`: scores per task and Canvas's course total where shown.
+  - 2.5 `test_live.py` (86/86 ok), plain-language sync errors, a test that opens an old cache file,
+    `canvas_api` retries answers that are cut off. Mac/Linux handled in code, not tried on a Mac.
+  - 56 offline tests pass on Python 3.12 and 3.9.
 - Git repository set up (branch `main`, no remote yet).
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
   user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
@@ -124,5 +147,6 @@ _Last updated: 2026-12-18_
 1. The user fills in `data/relevance_labels.json` (`python eval_relevance.py --draft` made it) so the rules
    can be measured against real answers, then tune `relevance.py` on the result. Until it's edited, the
    score is 100% by construction: check the file's date before trusting a score.
-2. Tier 2 of [PLAN.md](PLAN.md), starting with 2.1 (first start for classmates). Tick off steps here as
-   they're done, and keep PLAN.md's "Decisions the user needs to make" table up to date.
+2. A classmate tries the first start on their own computer (and someone on a Mac), per PLAN.md 2.1's
+   "Done when". Fix what they trip over.
+3. Tier 3 of [PLAN.md](PLAN.md). Keep PLAN.md's "Decisions the user needs to make" table up to date.

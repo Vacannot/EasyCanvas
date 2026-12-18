@@ -115,3 +115,50 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .action { display: inline-flex; gap: .5rem; align-items: center; }
 .action-msg:empty { display: none; }
 main h1 .badge { font-size: .8rem; vertical-align: middle; font-weight: 500; }
+
+/* ---------- setup screen and settings ---------- */
+.settings-link { color: var(--muted); }
+body.setup-mode .sync, body.setup-mode #courses { display: none; }
+body.setup-mode .layout { grid-template-columns: 1fr; }
+.setup { max-width: 34rem; margin: 2rem auto; }
+.setup ol { padding-left: 1.3rem; line-height: 1.7; }
+.setup label { display: block; font-weight: 600; margin: 1rem 0 .3rem; }
+.setup input { width: 100%; box-sizing: border-box; padding: .55rem .7rem; font: inherit;
+               background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+.setup input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.setup .actions { margin-top: 1rem; }
+.setup .actions button { padding: .5rem 1.4rem; }
+.setup details { margin-top: 1rem; }
+.setup summary { cursor: pointer; color: var(--muted); }
+.setup-message { min-height: 1.4em; }
+.small { font-size: .85rem; }
+button.danger { color: var(--red); border-color: currentColor; }
+
+/* ---------- search ---------- */
+.search { position: relative; flex: 1; max-width: 34rem; }
+#search { width: 100%; padding: .4rem .7rem; font: inherit; border: 1px solid var(--line); border-radius: 6px;
+          background: var(--bg); color: var(--text); }
+#search:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+#search-results { position: absolute; top: calc(100% + 4px); left: 0; right: 0; max-height: 70vh; overflow-y: auto;
+                  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+                  box-shadow: 0 8px 24px rgba(0, 0, 0, .25); padding: .3rem 0; z-index: 5; }
+#search-results h3 { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
+                     margin: .6rem .9rem .2rem; }
+#search-results .hit { display: block; padding: .35rem .9rem; color: var(--text); text-decoration: none; }
+#search-results .hit.active, #search-results .hit:hover { background: var(--bg); }
+#search-results .hit.active { box-shadow: inset 3px 0 var(--accent); }
+.hit-meta, .hit-snippet { font-size: .82rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hit-snippet { color: var(--muted); }
+#search-results mark { background: none; color: var(--accent); font-weight: 600; }
+.search-scope { display: block; font-size: .85rem; padding: .2rem .9rem .3rem; color: var(--muted); }
+body.setup-mode .search { visibility: hidden; }
+
+/* ---------- grades ---------- */
+.grades { margin-bottom: 2rem; }
+.grades h2 { font-size: 1.1rem; margin-bottom: .2rem; }
+.grades-table { width: 100%; max-width: 900px; border-collapse: collapse; font-size: .92rem; }
+.grades-table th { text-align: left; font-weight: 600; color: var(--muted); font-size: .8rem; padding: .3rem .5rem;
+                   border-bottom: 1px solid var(--line); }
+.grades-table td { padding: .35rem .5rem; border-bottom: 1px solid var(--line); }
+.grades-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.finished-grades > summary { cursor: pointer; color: var(--muted); margin: 1rem 0; }

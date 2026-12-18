@@ -9,9 +9,15 @@
 <body>
   <header>
     <a class="brand" href="#/">Canvas study app</a>
+    <div class="search" role="search">
+      <input id="search" type="search" placeholder="Search everything  ( / )" autocomplete="off" spellcheck="false"
+             aria-label="Search all courses" aria-controls="search-results">
+      <div id="search-results" hidden></div>
+    </div>
     <div class="sync">
       <span id="sync-status" class="muted"></span>
       <button id="sync-button" type="button">Sync</button>
+      <a class="settings-link" href="#/settings">Settings</a>
     </div>
   </header>
   <div class="layout">

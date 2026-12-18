@@ -5,8 +5,11 @@ a complete new one, never half of each.
 """
 import contextlib
 import json
+import re
 import sqlite3
 import time
+
+import content
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS courses (
@@ -17,7 +20,10 @@ CREATE TABLE IF NOT EXISTS courses (
     term_start  TEXT,
     finished    INTEGER NOT NULL DEFAULT 0,
     html_url    TEXT,
-    raw         TEXT
+    raw         TEXT,
+    total_score REAL,                   -- your course total in %, as Canvas works it out (graded tasks only)
+    total_grade TEXT,
+    total_hidden INTEGER NOT NULL DEFAULT 0  -- the course doesn't show students their total
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id              INTEGER PRIMARY KEY,   -- the Canvas assignment id (quizzes and graded discussions have one too)
@@ -82,6 +88,11 @@ CREATE TABLE IF NOT EXISTS pages (
     fetched_at  REAL,                   -- when body was fetched
     PRIMARY KEY (course_id, url)
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
+    kind UNINDEXED, course_id UNINDEXED, ref UNINDEXED, url UNINDEXED,  -- what a hit is, and where it opens
+    title, body, place,                                                  -- what's searched
+    tokenize = 'unicode61 remove_diacritics 2'                           -- "lab" finds "Läb", "ovning" finds "övning"
+);
 CREATE TABLE IF NOT EXISTS files (
     id            INTEGER PRIMARY KEY,
     course_id     INTEGER NOT NULL,
@@ -93,7 +104,8 @@ CREATE TABLE IF NOT EXISTS files (
     created_at    TEXT,
     updated_at    TEXT,
     modified_at   TEXT,
-    locked        INTEGER NOT NULL DEFAULT 0
+    locked        INTEGER NOT NULL DEFAULT 0,
+    fetched_at    REAL                  -- when these details were last asked for
 );
 CREATE INDEX IF NOT EXISTS files_by_course ON files (course_id);
 CREATE TABLE IF NOT EXISTS announcements (
@@ -165,7 +177,53 @@ COURSE_TABLES = ("tasks", "modules", "module_items", "pages", "files", "announce
 
 # columns added after the first version: (table, column, type), added to older cache files on start
 _NEWER_COLUMNS = (("course_sync", "sync_version", "INTEGER"), ("course_sync", "notes", "TEXT"),
-                  ("pages", "body", "TEXT"), ("pages", "fetched_at", "REAL"))
+                  ("pages", "body", "TEXT"), ("pages", "fetched_at", "REAL"),
+                  ("files", "fetched_at", "REAL"), ("courses", "total_score", "REAL"),
+                  ("courses", "total_grade", "TEXT"), ("courses", "total_hidden", "INTEGER NOT NULL DEFAULT 0"))
+
+
+# ---------- search ----------
+def _index_course(db, course_id):
+    """Rebuild one course's part of the search index from what's stored (inside the sync's transaction)."""
+    db.execute("DELETE FROM search WHERE course_id = ?", (course_id,))
+    modules = {r[0]: r[1] for r in db.execute("SELECT id, name FROM modules WHERE course_id = ?", (course_id,))}
+    places = {}  # ("File", id) or ("Page", url) -> module names and item titles that point to it
+    rows = []
+    for it in db.execute("SELECT * FROM module_items WHERE course_id = ?", (course_id,)).fetchall():
+        key = ("Page", it["page_url"]) if it["type"] == "Page" else (it["type"], it["content_id"])
+        places.setdefault(key, []).extend([modules.get(it["module_id"], ""), it["title"]])
+        if it["type"] in ("ExternalUrl", "ExternalTool") and not it["content_id"]:
+            rows.append(("link", it["id"], it["external_url"] or it["html_url"], it["title"], "",
+                         modules.get(it["module_id"], "")))
+
+    def place(key, *extra):
+        return " · ".join(dict.fromkeys(x for x in (*extra, *places.get(key, [])) if x))
+
+    for mid, name in modules.items():
+        rows.append(("module", mid, None, name, "", ""))
+    for t in db.execute("SELECT id, name, kind, json_extract(raw, '$.description') AS d FROM tasks "
+                        "WHERE course_id = ?", (course_id,)):
+        key = ({"quiz": "Quiz", "discussion": "Discussion"}.get(t["kind"], "Assignment"), t["id"])
+        rows.append(("task", t["id"], None, t["name"], content.text(t["d"]), place(key)))
+    for p in db.execute("SELECT url, title, body FROM pages WHERE course_id = ?", (course_id,)):
+        rows.append(("page", p["url"], None, p["title"], content.text(p["body"]), place(("Page", p["url"]))))
+    for f in db.execute("SELECT id, name, folder FROM files WHERE course_id = ?", (course_id,)):
+        rows.append(("file", f["id"], None, f["name"], "", place(("File", f["id"]), f["folder"])))
+    for a in db.execute("SELECT id, title, message FROM announcements WHERE course_id = ?", (course_id,)):
+        rows.append(("announcement", a["id"], None, a["title"], content.text(a["message"]), ""))
+    db.executemany("INSERT INTO search (kind, course_id, ref, url, title, body, place) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                   [(kind, course_id, str(ref), url, title, body, where) for kind, ref, url, title, body, where in rows])
+
+
+def search_query(text):
+    """What you typed, as an FTS5 query: every word must match the start of a word ("dugga" finds
+    "Dugga1_2023.pdf", "övning" finds "övningar")."""
+    words = re.findall(r"\w+", text.lower())[:12]
+    return " ".join(f'"{w}"*' for w in words) or None
+
+
+# Marks around matching words in titles and snippets (the page turns them into highlights, as text)
+HIT_START, HIT_END = "\x02", "\x03"
 
 
 class Cache:
@@ -179,6 +237,11 @@ class Cache:
                 have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
                 if col not in have:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+            # cache files from before search existed: build the index once
+            if not db.execute("SELECT 1 FROM search LIMIT 1").fetchone():
+                for (course_id,) in db.execute("SELECT DISTINCT course_id FROM tasks UNION "
+                                               "SELECT DISTINCT course_id FROM pages").fetchall():
+                    _index_course(db, course_id)
 
     @contextlib.contextmanager
     def connect(self):
@@ -215,8 +278,9 @@ class Cache:
             db.execute(f"DELETE FROM course_sync WHERE course_id NOT IN ({marks})", keep)
             db.execute(f"DELETE FROM courses WHERE id NOT IN ({marks})", keep)
             db.executemany(
-                "INSERT OR REPLACE INTO courses (id, name, code, term, term_start, finished, html_url, raw) "
-                "VALUES (:id, :name, :code, :term, :term_start, :finished, :html_url, :raw)", courses)
+                "INSERT OR REPLACE INTO courses (id, name, code, term, term_start, finished, html_url, raw, "
+                "  total_score, total_grade, total_hidden) VALUES (:id, :name, :code, :term, :term_start, :finished, "
+                "  :html_url, :raw, :total_score, :total_grade, :total_hidden)", courses)
 
     def replace_course_data(self, course_id, data, version):
         """Replace everything stored about one course, in one transaction. data: the dict sync.fetch_course
@@ -230,6 +294,7 @@ class Cache:
                     cols = list(rows[0])
                     db.executemany(f"INSERT OR REPLACE INTO {table} ({', '.join(cols)}) "
                                    f"VALUES ({', '.join(':' + c for c in cols)})", rows)
+            _index_course(db, course_id)
             db.execute("INSERT OR REPLACE INTO course_sync (course_id, synced_at, error, sync_version, notes) "
                        "VALUES (?, ?, NULL, ?, ?)",
                        (course_id, time.time(), version, json.dumps(data.get("notes") or [])))
@@ -244,7 +309,8 @@ class Cache:
     def courses(self):
         with self.connect() as db:
             rows = db.execute(
-                "SELECT c.id, c.name, c.code, c.term, c.finished, c.html_url, s.synced_at, s.error, "
+                "SELECT c.id, c.name, c.code, c.term, c.finished, c.html_url, c.total_score, c.total_grade, "
+                "  c.total_hidden, s.synced_at, s.error, "
                 "  s.sync_version, s.notes, "
                 "  (SELECT COUNT(*) FROM tasks t WHERE t.course_id = c.id) AS task_count, "
                 "  (SELECT COUNT(*) FROM tasks t WHERE t.course_id = c.id AND t.status IN ('todo', 'missing')) "
@@ -332,6 +398,39 @@ class Cache:
             rows = db.execute("SELECT url, updated_at, body, fetched_at FROM pages WHERE course_id = ?",
                               (course_id,)).fetchall()
         return {r["url"]: dict(r) for r in rows}
+
+    def search(self, text, course_id=None, limit=50):
+        """Everything matching what you typed, best first: current courses before finished ones."""
+        query = search_query(text)
+        if not query:
+            return []
+        sql = ("SELECT s.kind, s.course_id, s.ref, s.url, c.name AS course_name, c.code AS course_code, "
+               "  c.finished, highlight(search, 4, ?, ?) AS title, snippet(search, 5, ?, ?, '…', 14) AS snippet, "
+               "  snippet(search, 6, ?, ?, '…', 10) AS place "
+               "FROM search s JOIN courses c ON c.id = s.course_id "
+               "WHERE search MATCH ? " + ("AND s.course_id = ? " if course_id else "") +
+               "ORDER BY c.finished, bm25(search, 0, 0, 0, 0, 10.0, 1.0, 3.0) LIMIT ?")
+        marks = (HIT_START, HIT_END) * 3
+        params = (*marks, query, *((course_id,) if course_id else ()), limit)
+        with self.connect() as db:
+            try:
+                rows = db.execute(sql, params).fetchall()
+            except sqlite3.OperationalError:  # a query FTS5 can't read: nothing found
+                return []
+        return [dict(r) for r in rows]
+
+    def course_names(self):
+        """{course id: short name} (the course code when there is one), for sync progress."""
+        with self.connect() as db:
+            return {r["id"]: r["code"] or r["name"] for r in db.execute("SELECT id, name, code FROM courses")}
+
+    def file_versions(self, course_id):
+        """{file id: row} for a course's files, and the ids you've downloaded, so sync can skip asking Canvas
+        about files it knows (downloaded files are always checked for a newer version)."""
+        with self.connect() as db:
+            rows = db.execute("SELECT * FROM files WHERE course_id = ?", (course_id,)).fetchall()
+            downloaded = {r[0] for r in db.execute("SELECT file_id FROM downloads WHERE course_id = ?", (course_id,))}
+        return {r["id"]: dict(r) for r in rows}, downloaded
 
     def page(self, course_id, url):
         with self.connect() as db:

@@ -3,16 +3,20 @@
     python test_app.py
 """
 import json
+import os
 import tempfile
+import time
 import threading
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 import app as app_module
 import content
 import relevance
+import settings
 import sync
 from cache import Cache, is_updated
 from files import FileError, Files
@@ -64,8 +68,10 @@ class FakeCanvas:
 def canvas_data():
     return {
         "courses": [
-            {"id": 1, "name": "Linear Algebra", "course_code": "MVE001", "term": {"name": "HT26", "start_at": "2026-09-01"}},
-            {"id": 2, "name": "Physics", "course_code": "FFY002", "term": {"name": "HT26", "start_at": "2026-09-01"}},
+            {"id": 1, "name": "Linear Algebra", "course_code": "MVE001", "term": {"name": "HT26", "start_at": "2026-09-01"},
+             "enrollments": [{"type": "student", "computed_current_score": 87.5, "computed_current_grade": "4"}]},
+            {"id": 2, "name": "Physics", "course_code": "FFY002", "term": {"name": "HT26", "start_at": "2026-09-01"},
+             "hide_final_grades": True, "enrollments": [{"type": "student"}]},
             {"id": 9, "access_restricted_by_date": True},  # no name: hidden from students by date
         ],
         "courses?completed": [
@@ -175,6 +181,8 @@ class SyncTests(unittest.TestCase):
         self.assertTrue(courses[3]["finished"])
         self.assertEqual([c["id"] for c in self.cache.courses()][-1], 3, "finished courses come last")
         self.assertEqual(courses[1]["html_url"], "https://canvas.example/courses/1")
+        self.assertEqual((courses[1]["total_score"], courses[1]["total_grade"], courses[1]["total_hidden"]), (87.5, "4", 0))
+        self.assertEqual((courses[2]["total_score"], courses[2]["total_hidden"]), (None, 1), "the course hides its total")
 
     def test_old_active_courses_count_as_finished(self):
         # Chalmers keeps old enrollments active and ends terms years later: go by the dates instead
@@ -313,6 +321,105 @@ class SyncTests(unittest.TestCase):
         before = self.fake.calls.count("courses/1/pages/lab-rules")
         self.syncer.run()
         self.assertEqual(self.fake.calls.count("courses/1/pages/lab-rules"), before + 1)
+
+    def test_known_files_not_asked_about_again(self):
+        self.fake.data["courses/1/files"] = CanvasError(403, "x", "closed")  # like most Chalmers courses
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/1/files/703"), 1)
+        self.cache.save_download({"file_id": 701, "course_id": 1, "name": "Lecture 1.pdf", "path": "x", "size": 5,
+                                  "updated_at": None, "modified_at": None, "fetched_at": 0, "old_copies": "[]"})
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/1/files/703"), 1, "known and recent: kept from the cache")
+        self.assertEqual(self.fake.calls.count("courses/1/files/701"), 2, "downloaded: always checked for updates")
+        self.assertEqual(self.cache.file(703)["name"], "Exercises.pdf")
+        self.assertEqual(self.cache.file(703)["folder"], "Lectures")
+        self.assertTrue(self.cache.file(704)["locked"], "a hidden file stays hidden")
+        # a newer version of the downloaded file is noticed on the next sync
+        self.fake.data["courses/1/files/701"] = dict(self.fake.data["courses/1/files/701"], size=6)
+        self.syncer.run()
+        self.assertEqual([f["id"] for f in self.cache.updated_files()], [701])
+        with self.cache.connect() as db:  # after a few days, known files are asked about again
+            db.execute("UPDATE files SET fetched_at = fetched_at - 4 * 86400")
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/1/files/703"), 2)
+
+    def test_progress(self):
+        self.fake.data["courses/1/files"] = CanvasError(403, "x", "closed")
+        seen = []
+        sync.fetch_course(self.fake, 1, BASE, progress=lambda stage, done=0, total=0: seen.append((stage, done, total)))
+        stages = [x[0] for x in seen]
+        self.assertEqual(sorted(set(stages), key=stages.index), ["course lists", "pages", "files"])
+        self.assertIn(("files", 3, 3), seen, "701, 703 and 704 asked about one by one")
+        self.syncer.run()
+        self.assertEqual(self.syncer.status()["now"], [], "nothing left in progress")
+
+    def test_plain_errors(self):
+        e = CanvasError(503, "https://canvas.example/api/v1/courses/1/assignments?per_page=100", "busy")
+        self.assertEqual(sync.plain_error(e), "Couldn't fetch its tasks: Canvas had a problem (error 503). "
+                                              "Press Sync again in a while.")
+        self.assertIn("internet connection", sync.plain_error(
+            CanvasError("network error", "https://canvas.example/api/v1/courses/1/modules")))
+        self.assertIn("its modules", sync.plain_error(
+            CanvasError("network error", "https://canvas.example/api/v1/courses/1/modules")))
+        self.assertIn("unexpected", sync.plain_error(KeyError("x")))
+        self.fake.data["courses/1/assignments"] = CanvasError(500, "https://canvas.example/api/v1/courses/1/assignments")
+        self.syncer.run()
+        course = {c["id"]: c for c in self.cache.courses()}[1]
+        self.assertTrue(course["error"].startswith("Couldn't fetch its tasks: Canvas had a problem (error 500)."))
+        self.assertNotIn("canvas.example", course["error"])
+
+    def test_old_cache_file(self):
+        """A cache made by the first version of the app opens, gets the newer columns, and syncs."""
+        import sqlite3
+        path = Path(self.tmp.name) / "old.sqlite3"
+        db = sqlite3.connect(str(path))
+        db.executescript("""
+            CREATE TABLE courses (id INTEGER PRIMARY KEY, name TEXT NOT NULL, code TEXT, term TEXT, term_start TEXT,
+                                  finished INTEGER NOT NULL DEFAULT 0, html_url TEXT, raw TEXT);
+            CREATE TABLE pages (course_id INTEGER NOT NULL, url TEXT NOT NULL, page_id INTEGER, title TEXT NOT NULL,
+                                updated_at TEXT, front_page INTEGER NOT NULL DEFAULT 0, html_url TEXT,
+                                locked INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (course_id, url));
+            CREATE TABLE files (id INTEGER PRIMARY KEY, course_id INTEGER NOT NULL, folder_id INTEGER, folder TEXT,
+                                name TEXT NOT NULL, size INTEGER, content_type TEXT, created_at TEXT, updated_at TEXT,
+                                modified_at TEXT, locked INTEGER NOT NULL DEFAULT 0);
+            INSERT INTO courses (id, name, finished) VALUES (1, 'Linear Algebra', 0);
+            INSERT INTO pages (course_id, url, title) VALUES (1, 'start', 'Start here');
+        """)
+        db.commit()
+        db.close()
+        old = Cache(path)
+        self.assertEqual(old.courses()[0]["total_hidden"], 0)
+        Syncer(old, lambda: self.fake, BASE).run()
+        self.assertTrue(old.page(1, "lab-rules")["body"])
+        self.assertTrue(old.search("rules"))
+
+    def test_search(self):
+        self.syncer.run()
+        hits = self.cache.search("rules")
+        self.assertEqual([(h["kind"], h["ref"]) for h in hits][:1], [("page", "lab-rules")])
+        self.assertIn("\x02Rules\x03", hits[0]["snippet"] + hits[0]["title"], "matching words are marked")
+        self.assertEqual([h["ref"] for h in self.cache.search("lecture slides")], ["701"],
+                         "found by the module item's title too")
+        self.assertIn("701", [h["ref"] for h in self.cache.search("lectu")], "an unfinished word")
+        self.assertEqual(self.cache.search("week")[0]["kind"], "module", "a name match ranks above a place match")
+        self.assertEqual(self.cache.search('"; DROP TABLE tasks; --'), [], "odd input is just words")
+        self.assertEqual(self.cache.search(""), [])
+        self.assertTrue(self.cache.search("rules", course_id=1))
+        self.assertEqual(self.cache.search("rules", course_id=3), [])
+        # a course synced again replaces its part of the index
+        self.fake.data["courses/1/pages/lab-rules"]["body"] = "<p>Safety first</p>"
+        with self.cache.connect() as db:
+            db.execute("UPDATE pages SET fetched_at = 0 WHERE url = 'lab-rules'")
+        self.syncer.run()
+        self.assertEqual([h["ref"] for h in self.cache.search("safety")], ["lab-rules"])
+        self.assertNotIn("lab-rules", [h["ref"] for h in self.cache.search("rules") if h["kind"] == "page"
+                                       and "Rules" in h["snippet"]])
+
+    def test_search_index_built_for_an_old_cache(self):
+        self.syncer.run()
+        with self.cache.connect() as db:
+            db.execute("DELETE FROM search")
+        self.assertTrue(Cache(self.cache.path).search("rules"), "built when the cache is opened")
 
     def test_closed_external_tool(self):
         from datetime import datetime, timezone
@@ -588,6 +695,11 @@ class ServerTests(unittest.TestCase):
         for path in ("/../app.py", "/%2e%2e/app.py", "/nope.html"):
             self.assertEqual(self.request(path)[0], 404, path)
 
+    def test_search_api(self):
+        out = json.loads(self.request("/api/search?q=lecture")[2])
+        self.assertIn("701", [r["ref"] for r in out["results"]])
+        self.assertEqual(json.loads(self.request("/api/search?q=")[2])["results"], [])
+
     def test_courses_and_tasks(self):
         status, _, body = self.request("/api/courses")
         self.assertEqual(status, 200)
@@ -704,6 +816,125 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(headers["Content-Type"].startswith("text/plain"))
         self.assertEqual(headers["Content-Security-Policy"], "sandbox")
+
+
+GOOD_TOKEN = "1234~" + "a" * 60
+
+
+class FakeSignIn:
+    """Stands in for the Canvas client when the setup screen checks a token."""
+    def __init__(self, base_url, token, timeout=30):
+        self.base_url, self.token = base_url, token
+
+    def get(self, path, params=None):
+        assert path == "users/self"
+        if self.token != GOOD_TOKEN:
+            raise SignInError("HTTP 401")
+        return {"name": "Test Student", "short_name": "Test"}
+
+
+class SetupTests(unittest.TestCase):
+    """The setup screen's server side: no token yet, a pasted token, an expired token, "forget my data".
+    Every path the app writes to is in a temporary folder."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.token_file, self.data = root / "home" / ".canvas_token", root / "data"
+        for patch in (mock.patch.object(settings, "TOKEN_FILE", self.token_file),
+                      mock.patch.object(settings, "DATA_DIR", self.data),
+                      mock.patch.object(settings, "CONFIG_FILE", self.data / "settings.json"),
+                      mock.patch.object(settings, "BASE_URL", settings.DEFAULT_BASE_URL),
+                      mock.patch.object(settings, "Canvas", FakeSignIn),
+                      mock.patch.dict(os.environ, {k: v for k, v in os.environ.items()
+                                                   if k not in ("CANVAS_TOKEN", "CANVAS_BASE_URL")}, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.cache = Cache(self.data / "cache.sqlite3")
+        self.fake = FakeCanvas(canvas_data())
+        self.syncer = Syncer(self.cache, lambda: self.fake, settings.BASE_URL)
+        self.app = app_module.App(self.cache, self.syncer, 0, Files(self.cache, lambda: self.fake, self.data),
+                                  settings.BASE_URL)
+        self.server = app_module.make_server(self.app)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def call(self, path, body=None):
+        headers = {"X-Canvas-App": "1", "Content-Type": "application/json"} if body is not None else {}
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(f"http://127.0.0.1:{self.app.port}{path}", data=data, headers=headers,
+                                     method="POST" if body is not None else "GET")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(req, timeout=10) as resp:
+                raw = resp.read()
+                return resp.status, json.loads(raw), raw
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            return e.code, json.loads(raw), raw
+
+    def wait_for_sync(self):
+        for _ in range(100):
+            if not self.syncer.status()["running"]:
+                return
+            time.sleep(0.05)
+        self.fail("sync didn't finish")
+
+    def test_first_start(self):
+        self.assertEqual(self.call("/api/status")[1]["setup"]["needed"], "missing")
+        status, out, _ = self.call("/api/setup", {"token": "1234~" + "b" * 60})
+        self.assertEqual(status, 400)
+        self.assertIn("did not accept", out["error"])
+        self.assertIn("doesn't look like", self.call("/api/setup", {"token": "abc"})[1]["error"])
+        self.assertIn("https", self.call("/api/setup", {"token": GOOD_TOKEN, "base_url": "http://x.se"})[1]["error"])
+        self.assertFalse(self.token_file.exists(), "nothing saved after a failed check")
+
+        status, out, raw = self.call("/api/setup", {"token": GOOD_TOKEN, "base_url": "canvas.other.se/"})
+        self.assertEqual((status, out["name"], out["base_url"]), (200, "Test", "https://canvas.other.se"))
+        self.assertNotIn(GOOD_TOKEN.encode(), raw, "the token is never sent back")
+        self.assertEqual(self.token_file.read_text(encoding="utf-8"), GOOD_TOKEN)
+        self.assertEqual(json.loads((self.data / "settings.json").read_text())["base_url"], "https://canvas.other.se")
+        self.assertEqual(self.syncer.base_url, "https://canvas.other.se")
+        self.wait_for_sync()
+        self.assertIsNone(self.call("/api/status")[1]["setup"]["needed"])
+        self.assertEqual(len(self.cache.courses()), 3, "connecting starts a sync")
+
+    def test_expired_token(self):
+        self.token_file.parent.mkdir(parents=True)
+        self.token_file.write_text("old-token")
+
+        class Expired:
+            def get(self, *a, **k):
+                raise SignInError("HTTP 401")
+            get_all = get
+        self.syncer.make_api = Expired
+        self.syncer.run()
+        self.assertEqual(self.call("/api/status")[1]["setup"]["needed"], "expired")
+
+    def test_forget_my_data(self):
+        self.token_file.parent.mkdir(parents=True)
+        self.token_file.write_text(GOOD_TOKEN)
+        self.syncer.run()
+        (self.data / "files" / "1").mkdir(parents=True)
+        (self.data / "files" / "1" / "notes.pdf").write_bytes(b"%PDF")
+        self.assertEqual(self.call("/api/forget", {})[0], 400, "the page must confirm")
+        status, out, _ = self.call("/api/forget", {"confirm": True})
+        self.assertEqual((status, out["ok"]), (200, True))
+        self.assertFalse(self.token_file.exists())
+        self.assertFalse((self.data / "files").exists())
+        self.assertEqual(self.cache.courses(), [], "an empty cache, ready for the next sign-in")
+        self.assertEqual(self.call("/api/status")[1]["setup"]["needed"], "missing")
+
+    def test_setup_needs_the_header(self):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.app.port}/api/forget", data=b'{"confirm": true}',
+                                     method="POST")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with self.assertRaises(urllib.error.HTTPError) as e:
+            opener.open(req, timeout=10)
+        self.assertEqual(e.exception.code, 403)
+        self.assertTrue(self.data.exists())
 
 
 if __name__ == "__main__":

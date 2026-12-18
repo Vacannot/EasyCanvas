@@ -6,6 +6,7 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
 - **Sync.** Your courses are synced into a local cache: their tasks (assignments, quizzes, graded
   discussions …, with your status and grade), modules, pages, files (name, size, date, folder: not the
   files themselves) and announcements. Sync runs once when the app starts and whenever you press **Sync**.
+  After the first time it takes about 15 seconds: only what may have changed is fetched again.
 - **Upcoming.** Every open task across your current courses: overdue or missing first, then the next 7
   days, later, and tasks with no due date. Above them, files Canvas has updated since you downloaded them;
   below them, the last 14 days of announcements. You can hide tasks and courses that don't apply to you
@@ -18,30 +19,46 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
 - **Download on request.** Press Download on a file to fetch it into `data\files\`. PDFs, pictures and
   text files show in the app; anything else opens from its folder. When Canvas has a newer version, the
   file is marked "updated"; fetching it keeps your old copy next to it.
+- **Search everything.** The box at the top (or press `/`) searches task descriptions, page text, file and
+  folder names, modules and announcements in all your courses at once, as you type. Arrow keys and Enter
+  open a result; "This course only" narrows it down.
+- **Grades.** Every task with your score, and the course total where the course shows it (Canvas's own
+  number, counting only graded tasks).
 - **Course pages.** The same tabs for every course: Tasks, Modules, Pages, Files and Announcements.
   Many Chalmers courses hide the Files area and the Pages list; the app then lists the files and pages
   linked from the course's modules.
 - **Finished courses** (folded away in the list) are those Canvas calls finished, those whose end date has
   passed, and those whose term started more than a year ago. They're fetched once, not on every sync.
 
-It needs only Python 3.9 or newer: no packages to install. It uses the Canvas client in
-`..\canvas-downloader`, so keep the two folders next to each other.
+## Get started
 
-## Start
+You need **Python 3.9 or newer** (free, from https://www.python.org/downloads/; on Windows tick
+**Add python.exe to PATH** while installing). Nothing else to install.
 
-1. Save a Canvas token once, if you haven't already. Follow steps 5 and 6 in [../SETUP.md](../SETUP.md),
-   or put the token in `%USERPROFILE%\.canvas_token`.
-2. Start the app:
+1. Get the whole `EasyCanvas` folder onto your computer and unzip it if it came as a zip. Keep its folders
+   together: the app uses `canvas-downloader` next to it.
+2. Open `canvas-app` and double-click **`start.bat`** (Windows) or **`start.command`** (Mac; the first time,
+   right-click it and choose Open, because it's downloaded from the internet). A window opens: keep it open
+   while you use the app. Your browser opens the app.
+3. The app asks for a Canvas **access token** and shows how to make one (Canvas → Account → Settings →
+   New access token). Paste it and press Connect.
+4. The first sync fetches all your courses: a few minutes. Your current courses show up as they arrive.
+   After that, opening the app is instant, and a sync takes about 20 seconds.
 
-   ```powershell
-   python app.py
-   ```
+When the token expires, the app asks for a new one. **Settings** (top right) has "Forget my data", which
+removes the token and everything the app saved on your computer.
 
-   It opens http://127.0.0.1:8765/ in your browser. The first sync takes a while (about a minute for 26
-   courses); after that the page reads
-   the local cache and is instant. Press Ctrl+C in the window to stop the app.
+Double-clicking `start.bat` again while the app is running just opens the page. To stop the app, close
+its window (or press Ctrl+C in it).
 
-Options: `--no-browser`, `--no-sync`, `--port 8766`.
+### From a terminal
+
+```powershell
+python app.py
+```
+
+Options: `--no-browser`, `--no-sync`, `--port 8766`. Settings that can also come from environment
+variables are listed at the top of `settings.py`.
 
 ## Files
 
@@ -53,8 +70,10 @@ Options: `--no-browser`, `--no-sync`, `--port 8766`.
 | `relevance.py` | the rules for "material for this task" |
 | `files.py` | downloads, pictures inside pages, "show in folder" |
 | `eval_relevance.py` | measures the suggestions against your own answers |
+| `test_live.py` | read-only check that the Canvas endpoints still answer as the app expects (uses your token) |
 | `cache.py` | the SQLite cache (`data\cache.sqlite3`) |
-| `settings.py` | settings (environment variables) and the token |
+| `settings.py` | settings (environment variables), the token, the setup screen's sign-in and "forget my data" |
+| `start.bat`, `start.command` | double-click start for Windows and Mac (checks for Python first) |
 | `web\` | the page: plain HTML, CSS and JavaScript, no build step |
 | `test_app.py` | offline tests with a fake Canvas: `python test_app.py` |
 

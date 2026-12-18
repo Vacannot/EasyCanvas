@@ -195,6 +195,10 @@ PMs, and open them, all without going to Canvas. At that point the core of the g
 
 ## Tier 2: usable by classmates, fast, and searchable
 
+> **Status (2026-12-18): built.** Setup screen, start scripts and "Forget my data"; normal sync 12–17 s (was
+> 22–56 s); search; grades; live check (86/86 ok), plain error messages, old cache files. Still open: trying
+> the first start on a classmate's computer, and on a Mac (the code covers it, but it hasn't been run there).
+
 ### 2.1 First start for classmates
 
 - If no token is saved, the page shows a **setup screen** instead of an error:

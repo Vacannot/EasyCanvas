@@ -3,6 +3,7 @@
 You sign in with an access token (Authorization: Bearer ...) or a browser Cookie header. Either one is
 only ever sent to the Canvas host itself, never to the storage servers that downloads redirect to.
 """
+import http.client
 import json
 import os
 import re
@@ -24,6 +25,7 @@ class CanvasError(Exception):
     def __init__(self, status, url, detail=""):
         super().__init__(f"HTTP {status} for {url}" + (f": {detail}" if detail else ""))
         self.status = status
+        self.url = url
 
 
 class SignInError(Exception):
@@ -189,12 +191,23 @@ class Canvas:
                 continue
             raise CanvasError(code, _clean(url), _detail(body))
 
+    def _fetch(self, url):
+        """GET and read the whole answer. An answer that stalls or is cut off is asked for again."""
+        for attempt in range(3):
+            resp = self._open(url)
+            try:
+                with resp:
+                    return resp.read(), resp.headers
+            except (OSError, http.client.HTTPException) as e:
+                if attempt == 2:
+                    raise CanvasError("network error", _clean(url), f"the answer was cut off ({e})") from None
+                time.sleep(2 ** attempt)
+
     def get(self, path, params=None):
         url = self.url(path)
         if params:
             url += ("&" if "?" in url else "?") + urlencode(params, doseq=True)
-        with self._open(url) as resp:
-            return _parse(resp.read())
+        return _parse(self._fetch(url)[0])
 
     def get_all(self, path, params=None):
         """Every page of a list endpoint, combined."""
@@ -204,9 +217,9 @@ class Canvas:
         url += ("&" if "?" in url else "?") + urlencode(params, doseq=True)
         items = []
         while url:
-            with self._open(url) as resp:
-                data = _parse(resp.read())
-                link = resp.headers.get("Link") or ""
+            body, headers = self._fetch(url)
+            data = _parse(body)
+            link = headers.get("Link") or ""
             items.extend(data if isinstance(data, list) else [])
             m = _NEXT.search(link)
             url = m.group(1) if m else None

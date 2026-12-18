@@ -7,12 +7,17 @@
 The page is only reachable from this computer (127.0.0.1). Your Canvas token stays on this computer and is
 only ever sent to Canvas.
 """
-import argparse
+import sys
+
+if sys.version_info < (3, 9):
+    sys.exit("The Canvas study app needs Python 3.9 or newer. Get it from https://www.python.org/downloads/")
+
+import argparse  # noqa: E402  (after the version check, so old Pythons get a clear message)
 import json
 import logging
 import mimetypes
+import os
 import re
-import sys
 import threading
 import webbrowser
 from http import HTTPStatus
@@ -24,6 +29,7 @@ import relevance
 import settings
 from cache import Cache
 from files import FileError, Files, view_kind
+from settings import SetupError
 from sync import Syncer
 
 log = logging.getLogger("canvas-app")
@@ -89,7 +95,44 @@ class App:
 
     # ---------- GET: each returns (status, JSON-able body) ----------
     def api_status(self, query, body=None):
-        return HTTPStatus.OK, {"sync": self.syncer.status(), "base_url": self.base_url}
+        sync_status = self.syncer.status()
+        source = settings.token_source()
+        # "missing" from the last sync is out of date once a token is saved; "expired" stays until a new sync
+        need = "missing" if source is None else ("expired" if sync_status.get("needs_token") == "expired" else None)
+        return HTTPStatus.OK, {"sync": sync_status, "base_url": self.base_url,
+                               "setup": {"needed": need, "token_from_env": source == "env",
+                                         "address_from_env": bool(os.environ.get("CANVAS_BASE_URL"))}}
+
+    def api_search(self, query, body=None):
+        text = query.get("q", [""])[0][:200]
+        return HTTPStatus.OK, {"q": text, "results": self.cache.search(text, _int(query, "course_id"))}
+
+    def api_setup(self, query, body=None):
+        """Check a pasted token with Canvas and save it. The token is never sent back or logged."""
+        body = body or {}
+        if settings.token_source() == "env":
+            return HTTPStatus.CONFLICT, {"error": "The token comes from the CANVAS_TOKEN environment variable, "
+                                                  "so it can't be changed here."}
+        address = os.environ.get("CANVAS_BASE_URL") or body.get("base_url") or settings.DEFAULT_BASE_URL
+        try:
+            name = settings.sign_in(address, body.get("token"))
+        except SetupError as e:
+            return HTTPStatus.BAD_REQUEST, {"error": str(e)}
+        self.base_url = self.syncer.base_url = settings.BASE_URL
+        self.syncer.start()
+        return HTTPStatus.OK, {"ok": True, "name": name, "base_url": self.base_url}
+
+    def api_forget(self, query, body=None):
+        """Remove the saved token and the data folder (the page asks first)."""
+        if (body or {}).get("confirm") is not True:
+            return HTTPStatus.BAD_REQUEST, {"error": "send confirm: true"}
+        if self.syncer.status()["running"]:
+            return HTTPStatus.CONFLICT, {"error": "A sync is running. Wait for it to finish, then try again."}
+        problems = settings.forget()
+        self.cache.__init__(self.cache.path)  # an empty cache, ready for the next sign-in
+        self.syncer.reset()
+        self.base_url = self.syncer.base_url = settings.BASE_URL
+        return HTTPStatus.OK, {"ok": not problems, "problems": problems}
 
     def api_courses(self, query, body=None):
         return HTTPStatus.OK, {"courses": self.cache.courses()}
@@ -240,8 +283,10 @@ class App:
     GET = {"/api/status": api_status, "/api/courses": api_courses, "/api/tasks": api_tasks,
            "/api/material": api_material, "/api/announcements": api_announcements,
            "/api/announcement": api_announcement, "/api/page": api_page, "/api/task": api_task,
-           "/api/file": api_file, "/api/updated": api_updated, "/api/hidden": api_hidden}
-    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide}
+           "/api/file": api_file, "/api/updated": api_updated, "/api/hidden": api_hidden,
+           "/api/search": api_search}
+    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide,
+            "/api/setup": api_setup, "/api/forget": api_forget}
 
 
 _FILE_ROUTE = re.compile(r"^/files/(\d+)/(view|image)$")
@@ -391,6 +436,17 @@ def make_server(app):
     return server
 
 
+def already_running(port):
+    """Is this app already answering on the port? (Then a second start just opens the page.)"""
+    import urllib.request
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{port}/api/status", timeout=3) as resp:
+            return "sync" in json.loads(resp.read())
+    except Exception:
+        return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Canvas study app")
     parser.add_argument("--port", type=int, default=settings.PORT)
@@ -404,13 +460,20 @@ def main(argv=None):
     syncer = Syncer(cache, settings.canvas, settings.BASE_URL)
     files = Files(cache, settings.canvas, settings.DATA_DIR)
     app = App(cache, syncer, args.port, files, settings.BASE_URL)
+    url = f"http://127.0.0.1:{args.port}/"
     try:
         server = make_server(app)
     except OSError as e:
-        sys.exit(f"Could not start on port {args.port} ({e}). Is the app already running? "
-                 f"Otherwise try --port {args.port + 1}.")
-    url = f"http://127.0.0.1:{args.port}/"
-    print(f"Canvas study app: {url}  (Ctrl+C to stop)")
+        if already_running(args.port):
+            print(f"The app is already running: {url}")
+            if not args.no_browser:
+                webbrowser.open(url)
+            return
+        sys.exit(f"Could not start on port {args.port} ({e}). Another program is using it: "
+                 f"try --port {args.port + 1}.")
+    print(f"Canvas study app: {url}  (keep this window open; Ctrl+C or closing it stops the app)")
+    if settings.token_source() is None:
+        print("No Canvas token yet: the page will show you how to connect.")
     if not args.no_sync:
         syncer.start()
     if not args.no_browser:

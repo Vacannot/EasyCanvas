@@ -20,3 +20,4 @@ venv/
 Thumbs.db
 .DS_Store
 .claude/settings.local.json
+canvas-app/data-fresh/

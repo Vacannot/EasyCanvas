@@ -6,6 +6,7 @@
 const state = {
   courses: [], tasks: [], announcements: [], updated: [], hidden: { tasks: [], courses: [] },
   material: {}, showDone: false, showHidden: false, onlyDownloaded: false, wasSyncing: false,
+  status: null, // the last /api/status answer
 };
 
 const TABS = [["tasks", "Tasks"], ["modules", "Modules"], ["pages", "Pages"], ["files", "Files"],
@@ -67,6 +68,14 @@ function relative(iso) {
   const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
   if (Math.abs(days) < 1) return rtf.format(Math.round(days * 24), "hour");
   return rtf.format(Math.round(days), "day");
+}
+
+function relativeTime(seconds) {
+  const mins = Math.round((Date.now() / 1000 - seconds) / 60);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins} min ago`;
+  if (mins < 24 * 60) return `${Math.round(mins / 60)} h ago`;
+  return `on ${new Date(seconds * 1000).toLocaleDateString([], { day: "numeric", month: "short" })}`;
 }
 
 function fmtDay(iso) {
@@ -172,6 +181,7 @@ function renderCourses(activeId) {
   fill(nav,
     el("a", { href: "#/", class: activeId === null ? "active" : null }, el("span", {}, "Upcoming"),
        el("span", { class: "count" }, currentTasks().filter((t) => OPEN.has(t.status)).length || "")),
+    el("a", { href: "#/grades", class: activeId === "grades" ? "active" : null }, el("span", {}, "Grades")),
     el("h2", {}, "Courses"),
     current.length ? current.map(link) : el("p", { class: "empty" }, "No courses yet."),
     fold("Finished", finished),
@@ -252,7 +262,8 @@ function renderUpcoming() {
     el("div", { class: "toolbar" }, toggle("Show handed in and graded", "showDone"),
        hiddenCount ? toggle(`Show hidden tasks (${hiddenCount})`, "showHidden") : null),
     sections.length ? sections : el("p", { class: "empty" },
-      state.courses.length ? "Nothing to do right now." : "No data yet: wait for the first sync to finish."));
+      firstSync() ? "Fetching your courses from Canvas for the first time. They show up here as they arrive…"
+        : state.courses.length ? "Nothing to do right now." : "No data yet: press Sync."));
 }
 
 function rubricTable(rubric, assessment) {
@@ -470,6 +481,8 @@ async function renderCourse(id, tab) {
       course.term ? el("span", {}, course.term) : null,
       outLink(course.html_url, "Open in Canvas"),
       button(hidden ? "Show this course again" : "Hide this course", () => setHidden("course", id, !hidden)),
+      course.synced_at ? el("span", { title: new Date(course.synced_at * 1000).toLocaleString() },
+                            `Synced ${relativeTime(course.synced_at)}`) : el("span", {}, "Not synced yet"),
       course.error ? el("span", { class: "error" }, `Last sync failed: ${course.error}`) : null),
     el("div", { class: "tabs" }, TABS.map(([key, label]) =>
       el("a", { href: `#/course/${id}/${key}`, class: key === tab ? "active" : null }, label))),
@@ -576,11 +589,262 @@ async function filePreview(id, kind) {
   return el("p", { class: "empty" }, "The app can't show this kind of file yet. Use “Show in folder” to open it with your computer's app.");
 }
 
+// ---------- setup and settings ----------
+function setupNeeded() { return state.status?.setup?.needed; }
+function firstSync() { const s = state.status?.sync; return s && s.running && !s.finished_at; }
+
+function renderSetup() {
+  document.body.classList.add("setup-mode");
+  const st = state.status || {};
+  const setup = st.setup || {};
+  const base = st.base_url || "https://canvas.chalmers.se";
+  const expired = setup.needed === "expired";
+  const address = el("input", { id: "setup-address", type: "url", value: base, spellcheck: "false",
+                                disabled: setup.address_from_env });
+  const token = el("input", { id: "setup-token", type: "password", autocomplete: "off", spellcheck: "false",
+                              placeholder: "1234~AbCd…" });
+  const message = el("p", { class: "setup-message", role: "status" });
+  const connect = el("button", { type: "submit", class: "primary" }, "Connect");
+  const settingsLink = () => `${(address.value || base).replace(/\/+$/, "")}/profile/settings`;
+  const link = el("a", { href: settingsLink(), target: "_blank", rel: "noopener noreferrer" }, "Canvas settings");
+  address.addEventListener("input", () => link.setAttribute("href", settingsLink()));
+  const form = el("form", { class: "setup", onsubmit: async (e) => {
+    e.preventDefault();
+    connect.disabled = true;
+    message.className = "setup-message muted";
+    message.textContent = "Checking the token with Canvas…";
+    try {
+      const r = await post("/api/setup", { token: token.value, base_url: address.value });
+      token.value = "";
+      message.textContent = `Connected as ${r.name}. Fetching your courses…`;
+      document.body.classList.remove("setup-mode");
+      state.status = null;
+      state.wasSyncing = true;
+      location.hash = "#/";
+      await load();
+      pollSync();
+    } catch (err) {
+      message.className = "setup-message error";
+      message.textContent = err.message;
+      connect.disabled = false;
+    }
+  } },
+    el("h1", {}, expired ? "Your Canvas token has expired" : "Connect the app to Canvas"),
+    el("p", {}, expired
+      ? "Canvas no longer accepts the token the app was using. Make a new one the same way as before and paste it below. Your downloads and settings are kept."
+      : "The app reads your courses with an access token: a password-like key that you make in Canvas. It stays on this computer."),
+    el("ol", {},
+      el("li", {}, "Open ", link, " (you may need to log in)."),
+      el("li", {}, "Under ", el("b", {}, "Approved integrations"), ", click ", el("b", {}, "+ New access token"), "."),
+      el("li", {}, "Write “Study app” as the purpose, pick an expiry date (for example the end of the term), click ",
+         el("b", {}, "Generate token"), " and copy the long code it shows."),
+      el("li", {}, "Paste it here:")),
+    el("label", { for: "setup-token" }, "Access token"), token,
+    el("details", { class: "setup-address", open: base !== "https://canvas.chalmers.se" || null },
+      el("summary", {}, "Not at Chalmers?"),
+      el("label", { for: "setup-address" }, "Your school's Canvas address"), address,
+      setup.address_from_env ? el("p", { class: "muted" }, "Set by CANVAS_BASE_URL.") : null),
+    el("div", { class: "actions" }, connect),
+    message,
+    el("p", { class: "muted small" }, "The app only reads from Canvas (apart from joining and leaving groups, if you ask it to). The token is saved in your user folder, never shown again, and never sent anywhere but Canvas."));
+  if (setup.token_from_env) {
+    fill(main(), el("div", { class: "setup" }, el("h1", {}, "Canvas didn't accept the token"),
+      el("p", {}, "The token comes from the CANVAS_TOKEN environment variable. Change it there and start the app again.")));
+  } else {
+    fill(main(), form);
+    token.focus();
+  }
+  fill(document.getElementById("courses"));
+}
+
+function renderSettings() {
+  const st = state.status || {};
+  const forget = action("Forget my data…", async () => {
+    if (!confirm("Remove your saved Canvas token and everything the app has stored on this computer (cached courses, downloaded files, pictures, hidden tasks)?\n\nNothing in Canvas is changed. This can't be undone.")) return;
+    const r = await post("/api/forget", { confirm: true });
+    if (r.problems.length) alert("Some things couldn't be removed:\n" + r.problems.join("\n"));
+    state.status = await api("/api/status");
+    state.courses = []; state.tasks = []; state.announcements = []; state.updated = [];
+    location.hash = "#/";
+    renderSetup();
+  }, "danger");
+  fill(main(),
+    el("h1", {}, "Settings"),
+    el("section", {},
+      el("h2", {}, "Canvas"),
+      el("p", {}, "Connected to ", outLink(st.base_url, st.base_url), "."),
+      st.setup?.token_from_env ? el("p", { class: "muted" }, "The token comes from the CANVAS_TOKEN environment variable.")
+        : el("p", {}, button("Use a new token", () => { state.status.setup.needed = "new"; renderSetup(); }))),
+    el("section", {},
+      el("h2", {}, "Your data"),
+      el("p", {}, "Removes the saved token, the cached courses, your downloads and everything else the app stores on this computer. Nothing in Canvas is changed."),
+      el("p", {}, forget)));
+}
+
+// ---------- grades ----------
+function scoreText(t) {
+  if (t.status === "excused") return "excused";
+  const pts = t.points ? ` / ${num(t.points)}` : "";
+  const worded = t.grade && !/^-?[\d.]+%?$/.test(t.grade); // complete, pass, G (3) …
+  if (worded && !t.points) return t.grade; // pass/fail tasks: "complete", not "0 (complete)"
+  if (t.score !== null && t.score !== undefined) return `${num(t.score)}${pts}${worded ? ` (${t.grade})` : ""}`;
+  if (t.grade) return t.grade;
+  return t.points ? `– / ${num(t.points)}` : "–";
+}
+
+function totalText(c) {
+  if (c.total_hidden) return el("span", { class: "muted" }, "This course doesn't show students their total.");
+  if (c.total_score === null || c.total_score === undefined) return el("span", { class: "muted" }, "No total yet.");
+  return el("span", {}, el("b", {}, `${num(c.total_score)}%`), c.total_grade ? ` (${c.total_grade})` : "",
+            el("span", { class: "muted" }, " so far, counting only graded tasks (Canvas's own total)"));
+}
+
+function gradesTable(c) {
+  const tasks = state.tasks.filter((t) => t.course_id === c.id); // by due date, as the server sorts them
+  return el("section", { class: "grades" },
+    el("h2", {}, el("a", { href: `#/course/${c.id}` }, c.name)),
+    el("p", {}, "Total: ", totalText(c)),
+    tasks.length ? el("table", { class: "grades-table" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Task"), el("th", {}, "Due"), el("th", {}, "Status"), el("th", { class: "num" }, "Score"))),
+      el("tbody", {}, tasks.map((t) => el("tr", {},
+        el("td", {}, el("a", { href: `#/task/${t.id}` }, t.name)),
+        el("td", { class: "muted" }, t.due_at ? fmtDay(t.due_at) : "–"),
+        el("td", {}, el("span", { class: `badge s-${t.status}` }, STATUS_TEXT[t.status] || t.status)),
+        el("td", { class: "num" }, scoreText(t)))))) : el("p", { class: "empty" }, "No tasks in this course."));
+}
+
+function renderGrades() {
+  const current = state.courses.filter((c) => !c.finished && !hiddenCourse(c.id));
+  const finished = state.courses.filter((c) => c.finished && !hiddenCourse(c.id));
+  fill(main(),
+    el("h1", {}, "Grades"),
+    el("p", { class: "muted" }, "Your scores as Canvas has them at the last sync. Totals are Canvas's own, where the course shows them."),
+    current.length ? current.map(gradesTable) : el("p", { class: "empty" }, "No current courses."),
+    finished.length ? el("details", { class: "finished-grades" },
+      el("summary", {}, `Finished courses (${finished.length})`), finished.map(gradesTable)) : null);
+}
+
+// ---------- search ----------
+const SEARCH_GROUPS = [["task", "Tasks"], ["page", "Pages"], ["file", "Files"], ["module", "Modules"],
+                       ["link", "Links"], ["announcement", "Announcements"]];
+const search = { seq: 0, results: [], active: -1, courseOnly: false, timer: null };
+
+// Canvas text comes back with \x02 … \x03 around the words that matched; shown as <mark>, never as HTML
+function marked(text) {
+  const out = [];
+  (text || "").split("\x02").forEach((part, i) => {
+    if (i === 0) { out.push(part); return; }
+    const [hit, rest] = part.split("\x03");
+    out.push(el("mark", {}, hit), rest || "");
+  });
+  return out;
+}
+
+function searchTarget(r) {
+  if (r.kind === "task") return `#/task/${r.ref}`;
+  if (r.kind === "page") return pageUrl(r.course_id, r.ref);
+  if (r.kind === "file") return `#/file/${r.ref}`;
+  if (r.kind === "module") return `#/course/${r.course_id}/modules`;
+  if (r.kind === "announcement") return `#/course/${r.course_id}/news`;
+  return r.url;
+}
+
+function currentCourseId() {
+  const m = location.hash.match(/^#\/course\/(\d+)/);
+  if (m) return Number(m[1]);
+  const t = location.hash.match(/^#\/task\/(\d+)/);
+  return t ? state.tasks.find((x) => x.id === Number(t[1]))?.course_id ?? null : null;
+}
+
+async function runSearch() {
+  const input = document.getElementById("search");
+  const box = document.getElementById("search-results");
+  const q = input.value.trim();
+  const seq = ++search.seq;
+  if (!q) { box.hidden = true; return; }
+  const course = search.courseOnly ? currentCourseId() : null;
+  const r = await api(`/api/search?q=${encodeURIComponent(q)}${course ? `&course_id=${course}` : ""}`);
+  if (seq !== search.seq) return; // a newer search has started
+  search.results = r.results;
+  search.active = r.results.length ? 0 : -1;
+  const courseHere = currentCourseId();
+  // grouped by type; the group with the best hit first (results come best first, current courses first)
+  const groups = SEARCH_GROUPS.map(([kind, label]) => [label, r.results.filter((x) => x.kind === kind)])
+    .filter(([, list]) => list.length)
+    .sort((a, b) => r.results.indexOf(a[1][0]) - r.results.indexOf(b[1][0]));
+  let i = 0;
+  fill(box,
+    courseHere ? el("label", { class: "search-scope" },
+      el("input", { type: "checkbox", checked: search.courseOnly || null, onchange: (e) => {
+        search.courseOnly = e.target.checked; runSearch(); input.focus(); } }),
+      " This course only") : null,
+    groups.length ? groups.map(([label, list]) => el("section", {},
+      el("h3", {}, label),
+      list.map((x) => {
+        const index = i++;
+        const external = x.kind === "link";
+        return el("a", { href: searchTarget(x), class: "hit", "data-index": index,
+                         target: external ? "_blank" : null, rel: external ? "noopener noreferrer" : null,
+                         onclick: closeSearch },
+          el("div", { class: "hit-title" }, marked(x.title)),
+          el("div", { class: "hit-meta muted" }, x.course_code || x.course_name,
+             x.finished ? " (finished)" : "", x.place ? el("span", {}, " · ", marked(x.place)) : null),
+          x.snippet ? el("div", { class: "hit-snippet" }, marked(x.snippet)) : null);
+      })))
+    : el("p", { class: "muted empty" }, `Nothing found for “${q}”.`));
+  box.hidden = false;
+  showActive();
+}
+
+function showActive() {
+  const hits = document.querySelectorAll("#search-results .hit");
+  hits.forEach((h) => h.classList.toggle("active", Number(h.dataset.index) === search.active));
+  hits[search.active]?.scrollIntoView({ block: "nearest" });
+}
+
+function closeSearch() {
+  document.getElementById("search-results").hidden = true;
+}
+
+function setupSearch() {
+  const input = document.getElementById("search");
+  input.addEventListener("input", () => {
+    clearTimeout(search.timer);
+    search.timer = setTimeout(runSearch, 60);
+  });
+  input.addEventListener("focus", () => { if (input.value.trim()) runSearch(); });
+  input.addEventListener("keydown", (e) => {
+    const n = search.results.length;
+    if (e.key === "ArrowDown" && n) { search.active = (search.active + 1) % n; showActive(); e.preventDefault(); }
+    else if (e.key === "ArrowUp" && n) { search.active = (search.active - 1 + n) % n; showActive(); e.preventDefault(); }
+    else if (e.key === "Enter") {
+      document.querySelector(`#search-results .hit[data-index="${search.active}"]`)?.click();
+      e.preventDefault();
+    } else if (e.key === "Escape") { closeSearch(); input.blur(); }
+  });
+  document.addEventListener("keydown", (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName);
+    if (e.key === "/" && !typing && !e.ctrlKey && !e.metaKey) { input.focus(); input.select(); e.preventDefault(); }
+  });
+  document.addEventListener("click", (e) => { if (!e.target.closest(".search")) closeSearch(); });
+}
+
 // ---------- routing ----------
 function route() {
   const hash = location.hash;
   let m;
-  if ((m = hash.match(/^#\/task\/(\d+)/))) {
+  if (setupNeeded()) {
+    renderSetup();
+    return;
+  }
+  document.body.classList.remove("setup-mode");
+  if (hash.startsWith("#/settings")) {
+    renderCourses("settings");
+    renderSettings();
+  } else if (hash.startsWith("#/grades")) {
+    renderCourses("grades");
+    renderGrades();
+  } else if ((m = hash.match(/^#\/task\/(\d+)/))) {
     renderCourses(state.tasks.find((t) => t.id === Number(m[1]))?.course_id ?? null);
     renderTask(Number(m[1]));
   } else if ((m = hash.match(/^#\/file\/(\d+)/))) {
@@ -602,6 +866,8 @@ function route() {
 
 // ---------- data and sync ----------
 async function load() {
+  state.status = await api("/api/status");
+  if (setupNeeded()) { route(); return; }
   const since = new Date(Date.now() - 14 * 86400000).toISOString();
   const [c, t, a, u, h] = await Promise.all([api("/api/courses"), api("/api/tasks"),
     api(`/api/announcements?since=${encodeURIComponent(since)}&limit=20`), api("/api/updated"), api("/api/hidden")]);
@@ -620,7 +886,9 @@ function showSync(s) {
   btn.disabled = s.running;
   label.className = s.error ? "error" : "muted";
   if (s.running) {
-    label.textContent = s.total ? `Syncing… ${s.done} / ${s.total} courses` : "Syncing…";
+    const now = (s.now || [])[0];
+    const stage = now ? ` · ${now.course}: ${now.stage}${now.total ? ` ${now.done}/${now.total}` : ""}` : "";
+    label.textContent = s.total ? `Syncing ${s.done}/${s.total} courses${stage}` : "Syncing…";
   } else if (s.error) {
     label.textContent = s.error;
   } else if (s.finished_at) {
@@ -633,8 +901,15 @@ function showSync(s) {
 
 async function pollSync() {
   try {
-    const { sync } = await api("/api/status");
+    const status = await api("/api/status");
+    const { sync } = status;
+    const wasNeeded = setupNeeded();
+    const before = state.status?.sync;
+    state.status = status;
     showSync(sync);
+    if (setupNeeded() && !wasNeeded) route(); // the token stopped working
+    // first sync: show each course as soon as it has arrived, instead of an empty page for minutes
+    else if (sync.running && !sync.finished_at && before && sync.done > (before.done || 0)) await load();
     if (state.wasSyncing && !sync.running) await load();
     state.wasSyncing = sync.running;
     setTimeout(pollSync, sync.running ? 1000 : 10000);
@@ -651,6 +926,7 @@ document.getElementById("sync-button").addEventListener("click", async () => {
   setTimeout(pollSync, 500);
 });
 window.addEventListener("hashchange", route);
+setupSearch();
 load().then(pollSync).catch((e) => {
   fill(main(), el("p", { class: "error" }, `Could not load: ${e.message}`));
 });

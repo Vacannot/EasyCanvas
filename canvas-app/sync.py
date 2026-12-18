@@ -20,12 +20,13 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 
 import content
-from settings import CanvasError, SetupError, SignInError
+from settings import CanvasError, NoTokenError, SetupError, SignInError
 
 log = logging.getLogger("canvas-app.sync")
 
 WORKERS = 3  # parallel course fetches: fast, but polite to Canvas's rate limit
 ITEM_WORKERS = 4  # inside one course: files and pages fetched at the same time
+LIST_WORKERS = 4  # inside one course: its lists (tasks, modules, pages, files …) fetched at the same time
 
 # Raise this when a sync starts fetching more of each course, so finished courses get fetched once more.
 # 1: tasks. 2: modules, pages, files, announcements. 3: page text, links, your submissions.
@@ -34,6 +35,11 @@ SYNC_VERSION = 3
 # Pages known only from modules have no "last changed" date until they're fetched, so their text is fetched
 # again when it's older than this (pages from the Pages list are fetched only when they change).
 PAGE_REFRESH = timedelta(hours=12)
+
+# Module-linked files are asked about one by one (the Files area is usually closed), which is most of a sync.
+# A file the cache already knows is asked about again only after this long, or on every sync if you've
+# downloaded it (so "updated in Canvas" is always right). New files are always asked about.
+FILE_REFRESH = timedelta(days=3)
 
 EXCERPT_CHARS = 300  # announcement preview, as plain text
 
@@ -73,9 +79,20 @@ def is_finished(c, now=None):
 
 
 # ---------- turning Canvas data into rows ----------
+def course_total(c):
+    """Your course total as Canvas works it out (graded tasks only), or None. "hidden" when the course
+    doesn't show students their total."""
+    if c.get("hide_final_grades"):
+        return {"total_score": None, "total_grade": None, "total_hidden": 1}
+    mine = [e for e in c.get("enrollments") or [] if e.get("type") == "student"]
+    e = mine[0] if mine else {}
+    return {"total_score": e.get("computed_current_score"), "total_grade": e.get("computed_current_grade"),
+            "total_hidden": 0}
+
+
 def course_row(c, finished, base_url=""):
     term = c.get("term") or {}
-    return {
+    return {**course_total(c),
         "id": c["id"],
         "name": c.get("name") or f"Course {c['id']}",
         "code": c.get("course_code"),
@@ -158,10 +175,10 @@ def task_row(course_id, a, position):
 # ---------- fetching ----------
 def fetch_courses(api, base_url=""):
     """Your current courses, then the finished ones; courses whose dates hide them from you are left out."""
-    current = [c for c in api.get_all("courses", {"include[]": ["term"]}) if c.get("name")]
+    current = [c for c in api.get_all("courses", {"include[]": ["term", "total_scores"]}) if c.get("name")]
     seen = {c["id"] for c in current}
     try:
-        finished = api.get_all("courses", {"include[]": ["term"], "enrollment_state": "completed"})
+        finished = api.get_all("courses", {"include[]": ["term", "total_scores"], "enrollment_state": "completed"})
     except CanvasError as e:
         log.warning("could not list finished courses: %s", e)
         finished = []
@@ -220,8 +237,8 @@ def link_rows(course_id, from_type, from_id, body, base_url):
     return rows
 
 
-def file_row(course_id, f, folders):
-    # The file's download url is left out: the app fetches files only when you ask (later).
+def file_row(course_id, f, folders, fetched_at=None):
+    # The file's download url is left out: it carries a key, and a fresh one is asked for at each download.
     return {
         "id": f["id"], "course_id": course_id, "folder_id": f.get("folder_id"),
         "folder": folders.get(f.get("folder_id"), ""),
@@ -230,7 +247,11 @@ def file_row(course_id, f, folders):
         "created_at": f.get("created_at"), "updated_at": f.get("updated_at"),
         "modified_at": f.get("modified_at"),
         "locked": int(bool(f.get("locked_for_user") or f.get("locked") or f.get("hidden_for_user"))),
+        "fetched_at": fetched_at,
     }
+
+
+FILE_COLUMNS = list(file_row(0, {"id": 0}, {}))
 
 
 def announcement_row(course_id, a):
@@ -259,7 +280,18 @@ def _area(api, path, params=None):
         raise
 
 
-def _get_each(api, paths):
+def _run_each(api, jobs):
+    """Run each job (a function of a Canvas client) one after the other: {name: result, or the error}."""
+    out = {}
+    for name, job in jobs.items():
+        try:
+            out[name] = job(api)
+        except CanvasError as e:
+            out[name] = e
+    return out
+
+
+def _get_each(api, paths, tick=None):
     """api.get for each path, one after the other; an error is returned in place of its result."""
     out = []
     for path in paths:
@@ -267,37 +299,77 @@ def _get_each(api, paths):
             out.append(api.get(path))
         except CanvasError as e:
             out.append(e)
+        if tick:
+            tick()
     return out
 
 
-def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=None):
+def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=None, progress=None,
+                 run_all=None):
     """Everything the app keeps about one course, plus notes on the parts that are closed to students.
 
-    known: what the cache already has ({"pages": {url: {"updated_at", "body", "fetched_at"}}}), so page text
-    is fetched only when it may have changed. get_many(paths): fetches several single items at once (each
-    result, or the CanvasError instead); one after the other if not given."""
+    known: what the cache already has ({"pages": {url: {"updated_at", "body", "fetched_at"}}, "files":
+    {id: row}, "downloaded": {file ids}}), so page text and file details are fetched only when they may have
+    changed. get_many(paths, tick): fetches several single items at once (each
+    result, or the CanvasError instead), calling tick() after each; one after the other if not given.
+    progress(stage, done, total): told how far it got, for the page ("files 12/40"). run_all(jobs): runs
+    {name: function of a Canvas client} at the same time, returning {name: result, or the CanvasError}."""
     known = known or {}
-    get_many = get_many or (lambda paths: _get_each(api, paths))
+    get_many = get_many or (lambda paths, tick=None: _get_each(api, paths, tick))
     now = now or datetime.now(timezone.utc)
     out = {"notes": []}
+    report = progress or (lambda stage, done=0, total=0: None)
 
-    def closed(area, e):
-        out["notes"].append(f"{area} closed to students in Canvas ({e}).")
+    def fetch_each(stage, paths):
+        count = [0]
 
-    assignments = api.get_all(f"courses/{course_id}/assignments",
-                              {"include[]": ["submission"], "order_by": "position"})
+        def tick():
+            count[0] += 1
+            report(stage, count[0], len(paths))
+        report(stage, 0, len(paths))
+        return get_many(paths, tick)
+
+    def closed(what, e):
+        out["notes"].append(f"{what} closed to students in Canvas ({e}).")
+
+    report("course lists")
+    # The course's lists don't depend on each other: ask for them all at once
+    def lister(path, params=None):
+        return lambda client: client.get_all(path, params)
+    lists = (run_all or (lambda jobs: _run_each(api, jobs)))({
+        "assignments": lister(f"courses/{course_id}/assignments", {"include[]": ["submission"], "order_by": "position"}),
+        "submissions": lister(f"courses/{course_id}/students/submissions",
+                              {"student_ids[]": "self", "include[]": ["submission_comments", "rubric_assessment"]}),
+        "modules": lister(f"courses/{course_id}/modules", {"include[]": ["items", "content_details"]}),
+        "pages": lister(f"courses/{course_id}/pages", {"sort": "title"}),
+        "folders": lister(f"courses/{course_id}/folders"),
+        "files": lister(f"courses/{course_id}/files", {"sort": "name"}),
+        "announcements": lister(f"courses/{course_id}/discussion_topics", {"only_announcements": "true"}),
+    })
+
+    def area(name):
+        """One of the lists; Closed if Canvas hides it from students."""
+        r = lists[name]
+        if isinstance(r, CanvasError):
+            if r.status in (403, 404):
+                raise Closed(r.status) from r
+            raise r
+        return r
+
+    assignments = lists["assignments"]
+    if isinstance(assignments, CanvasError):
+        raise assignments  # without its tasks, the course can't be shown: keep the old copy
     out["tasks"] = [task_row(course_id, a, i) for i, a in enumerate(assignments) if is_task(a)]
 
     try:
-        subs = _area(api, f"courses/{course_id}/students/submissions",
-                     {"student_ids[]": "self", "include[]": ["submission_comments", "rubric_assessment"]})
+        subs = area("submissions")
     except Closed:
         subs = []
     task_ids = {t["id"] for t in out["tasks"]}
     out["submissions"] = [submission_row(course_id, x) for x in subs if x.get("assignment_id") in task_ids]
 
     try:
-        modules = _area(api, f"courses/{course_id}/modules", {"include[]": ["items", "content_details"]})
+        modules = area("modules")
         for m in modules:  # big modules come without their items: fetch those separately
             if m.get("items") is None or len(m["items"]) < (m.get("items_count") or 0):
                 m["items"] = _area(api, f"courses/{course_id}/modules/{m['id']}/items",
@@ -310,7 +382,7 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
 
     # Pages: the Pages list, plus pages linked from modules (many courses hide the list but use modules)
     try:
-        pages = _area(api, f"courses/{course_id}/pages", {"sort": "title"})
+        pages = area("pages")
     except Closed:
         out["notes"].append("The Pages list is hidden in this course; pages linked from modules are shown.")
         pages = []
@@ -334,7 +406,7 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
                 p.update(body=old["body"], fetched_at=fetched, updated_at=p["updated_at"] or old.get("updated_at"))
                 continue
         stale.append(p)
-    results = get_many([f"courses/{course_id}/pages/{quote_page(p['url'])}" for p in stale])
+    results = fetch_each("pages", [f"courses/{course_id}/pages/{quote_page(p['url'])}" for p in stale])
     for p, r in zip(stale, results):
         if isinstance(r, CanvasError):
             if r.status not in (401, 403, 404):
@@ -350,32 +422,41 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
     # answers for each linked file on its own, so those are fetched one by one.
     folders = {}
     try:
-        for f in _area(api, f"courses/{course_id}/folders"):
+        for f in area("folders"):
             folders[f["id"]] = "/".join((f.get("full_name") or "").split("/")[1:])  # drop "course files"
     except Closed:
         pass  # files are still listed, just without folder names
     try:
-        files = _area(api, f"courses/{course_id}/files", {"sort": "name"})
+        files = area("files")
     except Closed:
         out["notes"].append("The Files area is closed in this course; files linked from modules are shown.")
         files = []
-    out["files"] = [file_row(course_id, f, folders) for f in files]
+    stamp = now.timestamp()
+    out["files"] = [file_row(course_id, f, folders, stamp) for f in files]
     have = {f["id"] for f in out["files"]}
+    known_files, downloaded = known.get("files") or {}, known.get("downloaded") or set()
     wanted = []
     for it in items:
-        if it["type"] == "File" and it["content_id"] and it["content_id"] not in have:
-            have.add(it["content_id"])
-            wanted.append(it)
-    results = get_many([f"courses/{course_id}/files/{it['content_id']}" for it in wanted])
+        fid = it["content_id"]
+        if it["type"] != "File" or not fid or fid in have:
+            continue
+        have.add(fid)
+        old = known_files.get(fid)
+        if (old and fid not in downloaded and old.get("fetched_at")
+                and now - datetime.fromtimestamp(old["fetched_at"], timezone.utc) < FILE_REFRESH):
+            out["files"].append({k: old.get(k) for k in FILE_COLUMNS})  # as the cache has it
+            continue
+        wanted.append(it)
+    results = fetch_each("files", [f"courses/{course_id}/files/{it['content_id']}" for it in wanted])
     for it, meta in zip(wanted, results):
         if isinstance(meta, CanvasError):
             if meta.status not in (401, 403, 404):
                 raise meta
             meta = {"id": it["content_id"], "display_name": it["title"], "locked_for_user": True}  # hidden
-        out["files"].append(file_row(course_id, meta, folders))
+        out["files"].append(file_row(course_id, meta, folders, stamp))
 
     try:
-        anns = _area(api, f"courses/{course_id}/discussion_topics", {"only_announcements": "true"})
+        anns = area("announcements")
     except Closed as e:
         closed("Announcements", e)
         anns = []
@@ -394,6 +475,32 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
     return out
 
 
+# Which part of a course a Canvas address is about, for error messages
+_PARTS = (("students/submissions", "your submissions"), ("assignments", "its tasks"), ("modules", "its modules"),
+          ("pages", "its pages"), ("folders", "its files"), ("files", "its files"),
+          ("discussion_topics", "its announcements"), ("courses", "your course list"))
+
+
+def plain_error(e):
+    """What went wrong, in words a student can act on (never the address with its details)."""
+    if isinstance(e, CanvasError):
+        path = getattr(e, "url", "") or ""
+        part = next((name for key, name in _PARTS if key in path), "data")
+        status = e.status
+        if status == "network error":
+            return (f"Couldn't fetch {part}: Canvas didn't answer. Check your internet connection and press "
+                    "Sync again.")
+        if status == 429 or (isinstance(status, int) and status >= 500):
+            return f"Couldn't fetch {part}: Canvas had a problem (error {status}). Press Sync again in a while."
+        if status in (401, 403):
+            return f"Couldn't fetch {part}: Canvas doesn't let you see it (error {status})."
+        if status == 404:
+            return f"Couldn't fetch {part}: Canvas couldn't find it (error 404). The course may have changed."
+        return f"Couldn't fetch {part}: Canvas answered with an error ({status})."
+    return (f"Something unexpected went wrong ({type(e).__name__}). Press Sync again; if it keeps happening, "
+            "tell whoever gave you the app.")
+
+
 def quote_page(url):
     return quote(url, safe="")
 
@@ -407,12 +514,18 @@ class Syncer:
         self.base_url = base_url
         self._local = threading.local()
         self._lock = threading.Lock()
-        self._status = {"running": False, "done": 0, "total": 0, "error": None, "failed": 0,
-                        "started_at": None, "finished_at": cache.get_state("last_sync")}
+        self.reset()
+
+    def reset(self):
+        """Forget the last sync (after "Forget my data")."""
+        self._status = {"running": False, "done": 0, "total": 0, "error": None, "failed": 0, "now": {},
+                        "needs_token": None, "started_at": None, "finished_at": self.cache.get_state("last_sync")}
 
     def status(self):
         with self._lock:
-            return dict(self._status)
+            out = dict(self._status)
+            out["now"] = sorted(self._status["now"].values(), key=lambda x: x["course"])  # what's being fetched
+            return out
 
     def _set(self, **changes):
         with self._lock:
@@ -423,7 +536,8 @@ class Syncer:
         with self._lock:
             if self._status["running"]:
                 return False
-            self._status.update(running=True, done=0, total=0, error=None, failed=0, started_at=time.time())
+            self._status.update(running=True, done=0, total=0, error=None, failed=0, needs_token=None,
+                                started_at=time.time(), now={})
         threading.Thread(target=self.run, name="sync", daemon=True).start()
         return True
 
@@ -446,15 +560,18 @@ class Syncer:
             self.cache.set_state("last_sync", finished_at)
             self._set(finished_at=finished_at)
         except SignInError:
-            self._set(error="Canvas did not accept your token: it has probably expired. Make a new one in "
-                            "Canvas (Account > Settings > New access token) and save it again.")
+            self._set(error="Canvas no longer accepts your token: it has probably expired. Make a new one and "
+                            "paste it on the setup screen.", needs_token="expired")
+        except NoTokenError as e:
+            self._set(error=str(e), needs_token="missing")
         except SetupError as e:
             self._set(error=str(e))
         except CanvasError as e:
-            self._set(error=f"Canvas returned an error: {e}")
+            log.warning("sync: %s", e)
+            self._set(error=plain_error(e))
         except Exception as e:  # keep the app running; say what went wrong
             log.exception("sync failed")
-            self._set(error=f"Sync failed unexpectedly ({type(e).__name__}: {e})")
+            self._set(error=plain_error(e))
         finally:
             self._set(running=False)
 
@@ -464,29 +581,54 @@ class Syncer:
             self._local.api = self.make_api()
         return self._local.api
 
-    def _get_one(self, path):
+    def _run_all(self, jobs):
+        with ThreadPoolExecutor(LIST_WORKERS) as pool:
+            futures = {name: pool.submit(self._run_one, job) for name, job in jobs.items()}
+            return {name: f.result() for name, f in futures.items()}
+
+    def _run_one(self, job):
+        try:
+            return job(self._api())
+        except CanvasError as e:
+            return e
+
+    def _get_one(self, path, tick=None):
         try:
             return self._api().get(path)
         except CanvasError as e:
             return e
+        finally:
+            if tick:
+                tick()
 
-    def _get_many(self, paths):
+    def _get_many(self, paths, tick=None):
         if len(paths) < 2:
-            return [self._get_one(p) for p in paths]
+            return [self._get_one(p, tick) for p in paths]
         with ThreadPoolExecutor(ITEM_WORKERS) as pool:
-            return list(pool.map(self._get_one, paths))
+            return list(pool.map(lambda p: self._get_one(p, tick), paths))
 
     def _sync_course(self, course_id):
+        course = self.cache.course_names().get(course_id, str(course_id))
+
+        def progress(stage, done=0, total=0):
+            with self._lock:
+                self._status["now"][course_id] = {"course": course, "stage": stage, "done": done, "total": total}
         try:
-            data = fetch_course(self.make_api(), course_id, self.base_url,
-                                {"pages": self.cache.page_versions(course_id)}, self._get_many)
+            files, downloaded = self.cache.file_versions(course_id)
+            known = {"pages": self.cache.page_versions(course_id), "files": files, "downloaded": downloaded}
+            data = fetch_course(self._api(), course_id, self.base_url, known, self._get_many,
+                                progress=progress, run_all=self._run_all)
             self.cache.replace_course_data(course_id, data, SYNC_VERSION)
         except SignInError:
             raise
         except Exception as e:
-            log.warning("course %s: %s", course_id, e)
-            self.cache.course_failed(course_id, str(e))
+            if isinstance(e, CanvasError):
+                log.warning("course %s: %s", course_id, e)
+            else:
+                log.exception("course %s", course_id)
+            self.cache.course_failed(course_id, plain_error(e) + " What was fetched before is still shown.")
             with self._lock:
                 self._status["failed"] += 1
         with self._lock:
             self._status["done"] += 1
+            self._status["now"].pop(course_id, None)
