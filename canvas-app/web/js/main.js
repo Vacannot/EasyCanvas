@@ -38,6 +38,50 @@ function route() {
     renderUpcoming();
   }
   window.scrollTo(0, 0);
+  setNav(false);
+}
+
+// ---------- page chrome: tab title, focus, course list on narrow screens, shortcuts ----------
+// The tab's title follows the view's heading (views fill in later when they fetch, so watch for it).
+new MutationObserver(() => {
+  const h1 = main().querySelector("h1");
+  const title = h1 ? `${h1.textContent.trim()} · Canvas study app` : "Canvas study app";
+  if (document.title !== title) document.title = title;
+}).observe(main(), { childList: true, subtree: true });
+
+function setNav(open) {
+  document.body.classList.toggle("nav-open", open);
+  document.getElementById("menu-button").setAttribute("aria-expanded", String(open));
+  if (open) {
+    document.documentElement.style.setProperty("--header-h", `${document.querySelector("header").offsetHeight}px`);
+    document.querySelector("#courses a")?.focus();
+  }
+}
+
+const SHORTCUTS = [["/", "Search"], ["u", "Upcoming"], ["g", "Grades"], ["[  ]", "Previous or next tab in a course"],
+                   ["Esc", "Close the search or the course list"]];
+
+function setupChrome() {
+  document.getElementById("menu-button").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
+  document.getElementById("skip").addEventListener("click", () => main().focus());
+  document.addEventListener("click", (e) => {  // a tap beside the open course list closes it
+    if (document.body.classList.contains("nav-open") && !e.target.closest("#courses, #menu-button")) setNav(false);
+  });
+  // after following a link, start reading at the new view (keyboard and screen readers), not at the old link
+  window.addEventListener("hashchange", () => { if (!document.activeElement?.closest?.(".search")) main().focus({ preventScroll: true }); });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && document.body.classList.contains("nav-open")) { setNav(false); document.getElementById("menu-button").focus(); return; }
+    const t = e.target;
+    if (e.ctrlKey || e.metaKey || e.altKey || t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    if (e.key === "u") location.hash = "#/";
+    else if (e.key === "g") location.hash = "#/grades";
+    else if (e.key === "[" || e.key === "]") {
+      const tabs = [...main().querySelectorAll(".tabs a")];
+      const at = tabs.findIndex((a) => a.classList.contains("active"));
+      const next = tabs[at + (e.key === "]" ? 1 : -1)];
+      if (at >= 0 && next) location.hash = next.getAttribute("href");
+    }
+  });
 }
 
 // ---------- data and sync ----------
@@ -103,6 +147,7 @@ document.getElementById("sync-button").addEventListener("click", async () => {
 });
 window.addEventListener("hashchange", route);
 setupSearch();
+setupChrome();
 load().then(pollSync).catch((e) => {
   fill(main(), el("p", { class: "error" }, `Could not load: ${e.message}`));
 });

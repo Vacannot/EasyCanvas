@@ -5,9 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Canvas study app</title>
   <link rel="stylesheet" href="style.css">
+  <script src="js/theme.js"></script>
 </head>
 <body>
+  <button class="skip" id="skip" type="button">Skip to content</button>
   <header>
+    <button id="menu-button" type="button" aria-controls="courses" aria-expanded="false">Courses</button>
     <a class="brand" href="#/">Canvas study app</a>
     <div class="search" role="search">
       <input id="search" type="search" placeholder="Search everything  ( / )" autocomplete="off" spellcheck="false"
@@ -22,7 +25,7 @@
   </header>
   <div class="layout">
     <nav id="courses" aria-label="Courses"></nav>
-    <main id="main"><p class="muted">Loading…</p></main>
+    <main id="main" tabindex="-1"><p class="muted">Loading…</p></main>
   </div>
   <script src="js/core.js"></script>
   <script src="js/tasks.js"></script>

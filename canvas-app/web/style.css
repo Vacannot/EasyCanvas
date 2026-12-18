@@ -2,10 +2,14 @@
   --bg: #f6f7f9; --panel: #fff; --text: #1d1d1f; --muted: #6b7280; --line: #e5e7eb;
   --accent: #2563eb; --red: #dc2626; --amber: #b45309; --green: #15803d; --grey: #6b7280;
 }
+:root { color-scheme: light; }
+/* dark: when the computer says so (unless Light was chosen in Settings), or when Dark was chosen */
 @media (prefers-color-scheme: dark) {
-  :root { --bg: #121316; --panel: #1b1d21; --text: #e6e6e6; --muted: #9ca3af; --line: #2c2f35;
-          --accent: #7aa2ff; --red: #f87171; --amber: #fbbf24; --green: #4ade80; --grey: #9ca3af; }
+  :root:not([data-theme="light"]) { --bg: #121316; --panel: #1b1d21; --text: #e6e6e6; --muted: #9ca3af; --line: #2c2f35;
+          --accent: #7aa2ff; --red: #f87171; --amber: #fbbf24; --green: #4ade80; --grey: #9ca3af; color-scheme: dark; }
 }
+:root[data-theme="dark"] { --bg: #121316; --panel: #1b1d21; --text: #e6e6e6; --muted: #9ca3af; --line: #2c2f35;
+          --accent: #7aa2ff; --red: #f87171; --amber: #fbbf24; --green: #4ade80; --grey: #9ca3af; color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
 a { color: var(--accent); text-decoration: none; }
@@ -38,7 +42,7 @@ main { padding: 1.2rem 2rem; max-width: 1000px; }
 main h1 { font-size: 1.4rem; margin: .2rem 0 1rem; }
 section { margin-bottom: 1.6rem; }
 section h2 { font-size: 1rem; margin: 0 0 .5rem; color: var(--muted); font-weight: 600; }
-.toolbar { display: flex; gap: 1rem; align-items: center; margin-bottom: 1rem; font-size: .9rem; }
+.toolbar { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; margin-bottom: 1rem; font-size: .9rem; }
 
 .task { display: grid; grid-template-columns: 1fr auto; gap: .2rem 1rem; padding: .6rem .9rem;
         background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: .4rem; }
@@ -82,6 +86,7 @@ table.files td.num { text-align: right; white-space: nowrap; color: var(--muted)
 .task-main { min-width: 0; }
 aside.material { position: sticky; top: 64px; }
 aside.material ul.items li { padding: .45rem .9rem; }
+aside.material > h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
 aside.material .why { font-size: .8rem; color: var(--muted); margin-top: .1rem; }
 aside.material .kind { min-width: 2.6rem; }
 aside.material details summary { cursor: pointer; color: var(--muted); margin: .6rem 0 .4rem; font-size: .9rem; }
@@ -182,3 +187,40 @@ button.link:hover { text-decoration: underline; }
   border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
 .ai-models ul { columns: 2 16rem; font-size: .85rem; margin: .2rem 0 .6rem 6.8rem; }
 .small { font-size: .85rem; }
+
+/* ---------- keyboard and screen readers ---------- */
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main:focus { outline: none; }
+.skip { position: fixed; left: .5rem; top: -3rem; z-index: 20; }
+.skip:focus { top: .5rem; }
+kbd { font: .8rem ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+      padding: 0 .35rem; background: var(--bg); }
+.shortcuts { display: grid; grid-template-columns: auto 1fr; gap: .3rem 1rem; align-items: center; max-width: 32rem; }
+#menu-button { display: none; }
+
+/* ---------- narrow windows and phones ---------- */
+@media (max-width: 760px) {
+  header { flex-wrap: wrap; gap: .5rem .8rem; padding: .5rem .8rem; }
+  #menu-button { display: inline-block; }
+  .brand { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sync { gap: .5rem; }
+  #sync-status { display: none; }
+  .search { order: 5; flex-basis: 100%; max-width: none; }
+  .layout { grid-template-columns: 1fr; }
+  nav#courses { display: none; position: fixed; z-index: 10; left: 0; bottom: 0; top: var(--header-h, 96px);
+                width: min(85vw, 320px); border-right: 1px solid var(--line); box-shadow: 8px 0 24px rgba(0, 0, 0, .3); }
+  body.nav-open nav#courses { display: block; }
+  main { padding: 1rem; max-width: 100vw; }
+  main h1 { font-size: 1.25rem; }
+  .tabs { overflow-x: auto; scrollbar-width: thin; }
+  .tabs a { white-space: nowrap; }
+  .facts > *, .toolbar > * { white-space: nowrap; }
+  .task { padding: .55rem .7rem; }
+  .task .meta { gap: .1rem .6rem; }
+  ul.items .kind { min-width: 4.5rem; }
+  .grades-table, table.files, table.rubric { display: block; overflow-x: auto; }
+  .ai-settings label { flex-wrap: wrap; gap: .3rem; }
+  .ai-models ul { margin-left: 0; }
+  iframe.pdf { height: 75vh; min-height: 0; }
+}
+.shortcuts kbd + kbd { margin-left: .3rem; }

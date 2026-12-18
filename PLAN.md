@@ -404,9 +404,10 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
 
 ## Tier 5: polish and later
 
-- **Layout:** works on a narrow window or a phone screen on the same network (that needs a deliberate
-  "allow my other devices" setting, since the server only answers 127.0.0.1 today). Keyboard shortcuts.
-  Light and dark themes (dark follows the system already).
+- **Layout:** ~~narrow window / phone-sized layout, keyboard shortcuts, light and dark themes~~ **done
+  2026-12-18** (course list becomes a "Courses" drawer under 760 px; shortcuts `/ u g [ ] Esc`, listed in
+  Settings; Appearance setting: system / light / dark). Still open: opening it from a phone on the same
+  network, which needs a deliberate "allow my other devices" setting (the server only answers 127.0.0.1).
 - **Desktop app:** a small window around the page (for example a webview launcher) so it feels like an
   app. That likely needs a package, so ask first.
 - **Hand in work** (GOAL.md: "may come later"): upload a file to an assignment. It's a write to Canvas, so
@@ -415,9 +416,11 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
   sync).
 - **Other schools:** test against another Canvas (term dates and closed areas may differ; `is_finished`
   and the module fallbacks should hold up).
-- **Clean code:** split `app.js` into a few files if it passes about 1,000 lines (still no build step),
-  and keep `sync.py` readable as it grows (one module per area, for example).
-- **Accessibility:** headings, focus order, labels, contrast.
+- **Clean code:** **done 2026-12-18**: `web/app.js` split into `web/js/*.js` (one per area, no build step),
+  `rows.py` out of `sync.py`, `server.py` out of `app.py`.
+- **Accessibility:** **first pass done 2026-12-18**: visible focus rings, a skip link, the tab title follows
+  the view, focus moves to the new view after a link. Not yet checked with a real screen reader or a
+  contrast tool.
 
 ---
 

@@ -164,6 +164,11 @@ _Last updated: 2026-12-18_
   stdin; agy `--output-format json --mode plan`, prompt as `-p=…` (refused if agy is a .bat/.cmd); Codex
   `exec --sandbox read-only -`, untried). Runs in an empty temp folder, `CANVAS_TOKEN`/`CANVAS_AI_KEY` removed
   from its environment. 75 tests pass.
+- **Clean-up and UI (2026-12-18):** `web/app.js` split into `web/js/` (core, tasks, course, files, settings,
+  grades, search, main; plus `theme.js` in `<head>`), `rows.py` (Canvas answer → row) out of `sync.py`,
+  `server.py` (HTTP server, safety checks) out of `app.py`. UI: narrow/phone layout with a "Courses" drawer,
+  focus rings, skip link, tab title per view, shortcuts (`/ u g [ ] Esc`), Appearance setting (system/light/
+  dark, saved in the browser's localStorage; content frames get the same `data-theme`). 75 tests pass.
 - Git repository set up (branch `main`, no remote yet).
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
   user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
@@ -191,5 +196,6 @@ PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put o
    score is 100% by construction: check the file's date before trusting a score.
 2. (On hold) A classmate tries the first start on their own computer (and someone on a Mac), per PLAN.md 2.1's
    "Done when". Fix what they trip over.
-3. Tier 5 of [PLAN.md](PLAN.md) (polish and later). Ask the user which items matter most.
+3. The rest of tier 5 of [PLAN.md](PLAN.md): desktop window, hand-in, offline "download all for this task",
+   another school's Canvas, a screen-reader/contrast check. Ask the user which matter most.
    Keep PLAN.md's "Decisions the user needs to make" table up to date.

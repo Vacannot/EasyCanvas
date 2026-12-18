@@ -133,7 +133,8 @@ function contentFrame(html, empty) {
     class: "content", title: "Canvas content",
     sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation",
   });
-  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/content.css"></head><body>${html}</body></html>`;
+  const theme = document.documentElement.dataset.theme;
+  frame.srcdoc = `<!doctype html><html${theme ? ` data-theme="${theme}"` : ""}><head><meta charset="utf-8"><link rel="stylesheet" href="/content.css"></head><body>${html}</body></html>`;
   frame.addEventListener("load", () => {
     const doc = frame.contentDocument;
     if (!doc) return;

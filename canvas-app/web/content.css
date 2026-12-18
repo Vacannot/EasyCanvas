@@ -1,9 +1,10 @@
 /* Canvas content inside the app's sandboxed frames. Teachers' colours are removed when the HTML is cleaned,
    so these colours follow the app's light or dark look. */
-:root { --text: #1d1d1f; --muted: #6b7280; --line: #e5e7eb; --accent: #2563eb; --code: #f3f4f6; }
+:root { --text: #1d1d1f; --muted: #6b7280; --line: #e5e7eb; --accent: #2563eb; --code: #f3f4f6; color-scheme: light; }
 @media (prefers-color-scheme: dark) {
-  :root { --text: #e6e6e6; --muted: #9ca3af; --line: #2c2f35; --accent: #7aa2ff; --code: #23262b; }
+  :root:not([data-theme="light"]) { --text: #e6e6e6; --muted: #9ca3af; --line: #2c2f35; --accent: #7aa2ff; --code: #23262b; color-scheme: dark; }
 }
+:root[data-theme="dark"] { --text: #e6e6e6; --muted: #9ca3af; --line: #2c2f35; --accent: #7aa2ff; --code: #23262b; color-scheme: dark; }
 body { margin: 0; padding: 2px 2px 8px; font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
        color: var(--text); background: transparent; overflow-wrap: anywhere; }
 a { color: var(--accent); }

@@ -69,6 +69,17 @@ function renderSetup() {
   fill(document.getElementById("courses"));
 }
 
+function appearance() {
+  const choose = el("select", { id: "theme", onchange: (e) => {
+    try { if (e.target.value === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", e.target.value); } catch (err) { /* private window */ }
+    applyTheme(e.target.value);
+    route(); // redraw, so Canvas content frames pick up the new look
+  } }, [["system", "Same as this computer"], ["light", "Light"], ["dark", "Dark"]].map(([value, text]) =>
+    el("option", { value, selected: savedTheme() === value }, text)));
+  return el("section", {}, el("h2", {}, "Appearance"),
+    el("p", {}, el("label", { for: "theme" }, "Look: "), choose));
+}
+
 function renderSettings() {
   const st = state.status || {};
   const forget = action("Forget my data…", async () => {
@@ -88,6 +99,11 @@ function renderSettings() {
       st.setup?.token_from_env ? el("p", { class: "muted" }, "The token comes from the CANVAS_TOKEN environment variable.")
         : el("p", {}, button("Use a new token", () => { state.status.setup.needed = "new"; renderSetup(); }))),
     aiSettings(),
+    appearance(),
+    el("section", {},
+      el("h2", {}, "Keyboard shortcuts"),
+      el("div", { class: "shortcuts" }, SHORTCUTS.flatMap(([keys, what]) =>
+        [el("span", {}, keys.split(/\s+/).map((k) => el("kbd", {}, k))), el("span", {}, what)]))),
     el("section", {},
       el("h2", {}, "Your data"),
       el("p", {}, "Removes the saved token, the cached courses, your downloads and everything else the app stores on this computer. Nothing in Canvas is changed."),
