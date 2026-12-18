@@ -42,7 +42,7 @@ What we know about real Canvas that shapes this plan (details in AGENTS.md):
 
 > **Status (2026-12-18): built.** Every step below is in the app, tested offline and checked against real
 > Canvas. Still open: the hand-checked answers for 1.4 (`python eval_relevance.py --draft`, then you edit
-> `data/relevance_labels.json`) and decision 1 (the old copy is kept until you decide).
+> `data/relevance_labels.json`).
 
 GOAL.md's main point is to *show a student what they need for the task in front of them, and nothing
 else.* Tier 1 is everything that needs.
@@ -378,7 +378,7 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
 
 | # | Question | Needed by | Suggested default |
 |---|---|---|---|
-| 1 | When fetching a new version of a downloaded file, keep the old copy? | 1.6 (built with the default) | Keep it, renamed |
+| 1 | When fetching a new version of a downloaded file, keep the old copy? | **Decided 2026-12-18: keep it**, renamed `<name> (old <date>)` | — |
 | 2 | Is "term started over a year ago = finished" right? | now (already used) | Yes, with "hide course" (1.7) for exceptions |
 | 3 | Allow packages (PyMuPDF etc.) for Office/PDF readers, or standard library only? | 3.3 | Standard library first; packages as an optional extra |
 | 4 | Copy a math library (KaTeX) into `web/`? | 3.4 | Yes, it's a static file, nothing to install |

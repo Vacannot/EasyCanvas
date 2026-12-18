@@ -32,7 +32,8 @@ Three folders, side by side (they import each other by relative path, so don't m
 - **Sync** runs once when the app starts and when the user presses Sync. No other background syncing.
 - **Files are never downloaded in bulk.** The app lists them; the user chooses what to fetch.
 - **Downloaded files are never overwritten.** A newer version in Canvas is marked "updated" and the user
-  decides. (Still open: whether to keep the old copy when they fetch the new one. Ask the user.)
+  decides. When they fetch the new version, the old copy is kept next to it, renamed `<name> (old <date>)`
+  (decided 2026-12-18).
 - **Read-only in Canvas**, except joining and leaving groups. Handing in work might come later.
 - **Scope:** everything students use. Not the inbox, the calendar view, or teacher/admin features.
   Groups and people pages are in.
@@ -113,8 +114,6 @@ _Last updated: 2026-12-18_
 
 **Decisions made by the agent (check with the user if in doubt)**
 - A course counts as finished when its term started more than 365 days ago (`sync.FINISHED_AFTER`).
-- PLAN.md decision 1 isn't made yet, so the safer default is used: fetching a new version of a file
-  **keeps** the old copy (`<name> (old <date>)`).
 - File download URLs are never stored (they carry a `verifier`); a fresh one is asked for at each download.
 - Pictures inside pages are fetched when a page is shown (into `data/images/`). They don't count as your
   downloads.
@@ -123,6 +122,7 @@ _Last updated: 2026-12-18_
 
 **Next**
 1. The user fills in `data/relevance_labels.json` (`python eval_relevance.py --draft` made it) so the rules
-   can be measured against real answers, then tune `relevance.py` on the result.
+   can be measured against real answers, then tune `relevance.py` on the result. Until it's edited, the
+   score is 100% by construction: check the file's date before trusting a score.
 2. Tier 2 of [PLAN.md](PLAN.md), starting with 2.1 (first start for classmates). Tick off steps here as
    they're done, and keep PLAN.md's "Decisions the user needs to make" table up to date.
