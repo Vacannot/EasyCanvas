@@ -19,7 +19,7 @@ The rules in [AGENTS.md](AGENTS.md) apply to every step: standard library only (
 a package), the page reads only the cache, sync runs only at start and on Sync, read-only in Canvas except
 groups, the token never leaves Canvas requests, offline tests for everything new, and plain English.
 
-## Where we are (2026-12-18)
+## Where we were (2026-12-18, before tier 1)
 
 - Sync to a local SQLite cache: courses, tasks (status, grade, raw assignment JSON including
   `description` and `rubric`), modules with items, pages (titles), file details and announcements.
@@ -39,6 +39,10 @@ What we know about real Canvas that shapes this plan (details in AGENTS.md):
 ---
 
 ## Tier 1: the core promise
+
+> **Status (2026-12-18): built.** Every step below is in the app, tested offline and checked against real
+> Canvas. Still open: the hand-checked answers for 1.4 (`python eval_relevance.py --draft`, then you edit
+> `data/relevance_labels.json`) and decision 1 (the old copy is kept until you decide).
 
 GOAL.md's main point is to *show a student what they need for the task in front of them, and nothing
 else.* Tier 1 is everything that needs.
@@ -374,7 +378,7 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
 
 | # | Question | Needed by | Suggested default |
 |---|---|---|---|
-| 1 | When fetching a new version of a downloaded file, keep the old copy? | 1.6 | Keep it, renamed |
+| 1 | When fetching a new version of a downloaded file, keep the old copy? | 1.6 (built with the default) | Keep it, renamed |
 | 2 | Is "term started over a year ago = finished" right? | now (already used) | Yes, with "hide course" (1.7) for exceptions |
 | 3 | Allow packages (PyMuPDF etc.) for Office/PDF readers, or standard library only? | 3.3 | Standard library first; packages as an optional extra |
 | 4 | Copy a math library (KaTeX) into `web/`? | 3.4 | Yes, it's a static file, nothing to install |

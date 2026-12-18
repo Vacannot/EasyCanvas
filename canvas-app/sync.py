@@ -17,18 +17,23 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
-from html.parser import HTMLParser
-
+import content
 from settings import CanvasError, SetupError, SignInError
 
 log = logging.getLogger("canvas-app.sync")
 
 WORKERS = 3  # parallel course fetches: fast, but polite to Canvas's rate limit
+ITEM_WORKERS = 4  # inside one course: files and pages fetched at the same time
 
 # Raise this when a sync starts fetching more of each course, so finished courses get fetched once more.
-# 1: tasks. 2: modules, pages, files, announcements.
-SYNC_VERSION = 2
+# 1: tasks. 2: modules, pages, files, announcements. 3: page text, links, your submissions.
+SYNC_VERSION = 3
+
+# Pages known only from modules have no "last changed" date until they're fetched, so their text is fetched
+# again when it's older than this (pages from the Pages list are fetched only when they change).
+PAGE_REFRESH = timedelta(hours=12)
 
 EXCERPT_CHARS = 300  # announcement preview, as plain text
 
@@ -68,7 +73,7 @@ def is_finished(c, now=None):
 
 
 # ---------- turning Canvas data into rows ----------
-def course_row(c, finished):
+def course_row(c, finished, base_url=""):
     term = c.get("term") or {}
     return {
         "id": c["id"],
@@ -77,7 +82,8 @@ def course_row(c, finished):
         "term": term.get("name"),
         "term_start": term.get("start_at") or c.get("start_at"),
         "finished": int(finished),
-        "html_url": c.get("html_url"),
+        # the course list doesn't include the course's address
+        "html_url": c.get("html_url") or (f"{base_url}/courses/{c['id']}" if base_url else None),
         "raw": json.dumps(c),
     }
 
@@ -101,9 +107,10 @@ def kind(a):
     return "assignment"
 
 
-def status(a):
+def status(a, now=None):
     """Your status on a task: excused, graded, submitted, missing, offline (graded, but not handed in through
-    Canvas) or todo."""
+    Canvas), closed (an external tool, such as Möbius, that's locked and past due: Canvas never learns
+    whether you did it) or todo."""
     sub = a.get("submission") or {}
     state = sub.get("workflow_state")
     if sub.get("excused"):
@@ -116,6 +123,9 @@ def status(a):
         return "missing"
     if set(a.get("submission_types") or []) & _NOT_IN_CANVAS:
         return "offline"
+    due = _when(a.get("due_at"))
+    if kind(a) == "external" and a.get("locked_for_user") and due and due < (now or datetime.now(timezone.utc)):
+        return "closed"
     return "todo"
 
 
@@ -146,7 +156,7 @@ def task_row(course_id, a, position):
 
 
 # ---------- fetching ----------
-def fetch_courses(api):
+def fetch_courses(api, base_url=""):
     """Your current courses, then the finished ones; courses whose dates hide them from you are left out."""
     current = [c for c in api.get_all("courses", {"include[]": ["term"]}) if c.get("name")]
     seen = {c["id"] for c in current}
@@ -156,13 +166,8 @@ def fetch_courses(api):
         log.warning("could not list finished courses: %s", e)
         finished = []
     finished = [c for c in finished if c.get("name") and c["id"] not in seen]
-    return [course_row(c, is_finished(c)) for c in current] + [course_row(c, True) for c in finished]
-
-
-def fetch_tasks(api, course_id):
-    assignments = api.get_all(f"courses/{course_id}/assignments",
-                              {"include[]": ["submission"], "order_by": "position"})
-    return [task_row(course_id, a, i) for i, a in enumerate(assignments) if is_task(a)]
+    return ([course_row(c, is_finished(c), base_url) for c in current]
+            + [course_row(c, True, base_url) for c in finished])
 
 
 def module_rows(course_id, modules):
@@ -193,7 +198,26 @@ def page_row(course_id, p):
         "title": p.get("title") or p["url"], "updated_at": p.get("updated_at"),
         "front_page": int(bool(p.get("front_page"))), "html_url": p.get("html_url"),
         "locked": int(bool(p.get("locked_for_user"))),
+        "body": None, "fetched_at": None,
     }
+
+
+def submission_row(course_id, s):
+    return {"assignment_id": s["assignment_id"], "course_id": course_id, "raw": json.dumps(s)}
+
+
+def link_rows(course_id, from_type, from_id, body, base_url):
+    rows = []
+    for info in content.links(body, base_url):
+        if info["kind"] == "url":
+            to_id = info["url"]
+        elif info["kind"] == "page":
+            to_id = info["url"]
+        else:
+            to_id = str(info["id"])
+        rows.append({"course_id": course_id, "from_type": from_type, "from_id": str(from_id),
+                     "to_type": info["kind"], "to_id": to_id, "as_image": int(info["as"] == "image")})
+    return rows
 
 
 def file_row(course_id, f, folders):
@@ -210,7 +234,7 @@ def file_row(course_id, f, folders):
 
 
 def announcement_row(course_id, a):
-    text = html_text(a.get("message"))
+    text = content.text(a.get("message"))
     if len(text) > EXCERPT_CHARS:
         text = text[:EXCERPT_CHARS].rstrip() + "…"
     author = a.get("author") or {}
@@ -220,41 +244,6 @@ def announcement_row(course_id, a):
         "author": author.get("display_name") or a.get("user_name"),
         "excerpt": text, "message": a.get("message") or "", "html_url": a.get("html_url"),
     }
-
-
-class _Text(HTMLParser):
-    """Plain text of Canvas HTML: block tags become spaces, inline tags (<b>, <a>) don't; scripts and styles
-    are dropped."""
-    BLOCK = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td", "th", "table",
-             "blockquote", "pre", "hr", "section", "article", "img"}
-    SKIP = {"script", "style"}
-
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts, self.skipping = [], 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in self.SKIP:
-            self.skipping += 1
-        elif tag in self.BLOCK:
-            self.parts.append(" ")
-
-    def handle_endtag(self, tag):
-        if tag in self.SKIP:
-            self.skipping = max(0, self.skipping - 1)
-        elif tag in self.BLOCK:
-            self.parts.append(" ")
-
-    def handle_data(self, data):
-        if not self.skipping:
-            self.parts.append(data)
-
-
-def html_text(html):
-    parser = _Text()
-    parser.feed(html or "")
-    parser.close()
-    return " ".join("".join(parser.parts).split())
 
 
 class Closed(Exception):
@@ -270,14 +259,42 @@ def _area(api, path, params=None):
         raise
 
 
-def fetch_course(api, course_id):
-    """Everything the app keeps about one course, plus notes on the parts that are closed to students."""
+def _get_each(api, paths):
+    """api.get for each path, one after the other; an error is returned in place of its result."""
+    out = []
+    for path in paths:
+        try:
+            out.append(api.get(path))
+        except CanvasError as e:
+            out.append(e)
+    return out
+
+
+def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=None):
+    """Everything the app keeps about one course, plus notes on the parts that are closed to students.
+
+    known: what the cache already has ({"pages": {url: {"updated_at", "body", "fetched_at"}}}), so page text
+    is fetched only when it may have changed. get_many(paths): fetches several single items at once (each
+    result, or the CanvasError instead); one after the other if not given."""
+    known = known or {}
+    get_many = get_many or (lambda paths: _get_each(api, paths))
+    now = now or datetime.now(timezone.utc)
     out = {"notes": []}
 
     def closed(area, e):
         out["notes"].append(f"{area} closed to students in Canvas ({e}).")
 
-    out["tasks"] = fetch_tasks(api, course_id)
+    assignments = api.get_all(f"courses/{course_id}/assignments",
+                              {"include[]": ["submission"], "order_by": "position"})
+    out["tasks"] = [task_row(course_id, a, i) for i, a in enumerate(assignments) if is_task(a)]
+
+    try:
+        subs = _area(api, f"courses/{course_id}/students/submissions",
+                     {"student_ids[]": "self", "include[]": ["submission_comments", "rubric_assessment"]})
+    except Closed:
+        subs = []
+    task_ids = {t["id"] for t in out["tasks"]}
+    out["submissions"] = [submission_row(course_id, x) for x in subs if x.get("assignment_id") in task_ids]
 
     try:
         modules = _area(api, f"courses/{course_id}/modules", {"include[]": ["items", "content_details"]})
@@ -289,7 +306,6 @@ def fetch_course(api, course_id):
         closed("Modules", e)
         modules = []
     out["modules"], out["module_items"] = module_rows(course_id, modules)
-
     items = out["module_items"]
 
     # Pages: the Pages list, plus pages linked from modules (many courses hide the list but use modules)
@@ -306,6 +322,30 @@ def fetch_course(api, course_id):
             out["pages"].append(page_row(course_id, {"url": it["page_url"], "title": it["title"],
                                                      "html_url": it["html_url"], "locked_for_user": it["locked"]}))
 
+    # Page text: kept from the cache unless the page is new or may have changed
+    stale = []
+    for p in out["pages"]:
+        old = (known.get("pages") or {}).get(p["url"])
+        if old and old.get("body") is not None:
+            listed_unchanged = p["updated_at"] and p["updated_at"] == old.get("updated_at")
+            fetched = old.get("fetched_at")
+            recent = not p["updated_at"] and fetched and now - datetime.fromtimestamp(fetched, timezone.utc) < PAGE_REFRESH
+            if listed_unchanged or recent:
+                p.update(body=old["body"], fetched_at=fetched, updated_at=p["updated_at"] or old.get("updated_at"))
+                continue
+        stale.append(p)
+    results = get_many([f"courses/{course_id}/pages/{quote_page(p['url'])}" for p in stale])
+    for p, r in zip(stale, results):
+        if isinstance(r, CanvasError):
+            if r.status not in (401, 403, 404):
+                raise r
+            p.update(body="", fetched_at=now.timestamp(), locked=1)  # hidden or removed
+            continue
+        p.update(body=r.get("body") or "", fetched_at=now.timestamp(), updated_at=r.get("updated_at"),
+                 title=r.get("title") or p["title"], page_id=r.get("page_id") or p["page_id"],
+                 front_page=int(bool(r.get("front_page") or p["front_page"])),
+                 locked=int(bool(r.get("locked_for_user"))))
+
     # Files: the Files area, plus files linked from modules. When the Files area is closed, Canvas still
     # answers for each linked file on its own, so those are fetched one by one.
     folders = {}
@@ -321,17 +361,17 @@ def fetch_course(api, course_id):
         files = []
     out["files"] = [file_row(course_id, f, folders) for f in files]
     have = {f["id"] for f in out["files"]}
+    wanted = []
     for it in items:
-        fid = it["content_id"]
-        if it["type"] != "File" or not fid or fid in have:
-            continue
-        have.add(fid)
-        try:
-            meta = api.get(f"courses/{course_id}/files/{fid}")
-        except CanvasError as e:
-            if e.status not in (401, 403, 404):
-                raise
-            meta = {"id": fid, "display_name": it["title"], "locked_for_user": True}  # hidden or removed
+        if it["type"] == "File" and it["content_id"] and it["content_id"] not in have:
+            have.add(it["content_id"])
+            wanted.append(it)
+    results = get_many([f"courses/{course_id}/files/{it['content_id']}" for it in wanted])
+    for it, meta in zip(wanted, results):
+        if isinstance(meta, CanvasError):
+            if meta.status not in (401, 403, 404):
+                raise meta
+            meta = {"id": it["content_id"], "display_name": it["title"], "locked_for_user": True}  # hidden
         out["files"].append(file_row(course_id, meta, folders))
 
     try:
@@ -340,15 +380,32 @@ def fetch_course(api, course_id):
         closed("Announcements", e)
         anns = []
     out["announcements"] = [announcement_row(course_id, a) for a in anns]
+
+    # What each task description, page and announcement links to (for "material for this task")
+    links = []
+    for a in assignments:
+        if a["id"] in task_ids:
+            links += link_rows(course_id, "task", a["id"], a.get("description"), base_url)
+    for p in out["pages"]:
+        links += link_rows(course_id, "page", p["url"], p["body"], base_url)
+    for a in anns:
+        links += link_rows(course_id, "announcement", a["id"], a.get("message"), base_url)
+    out["links"] = links
     return out
+
+
+def quote_page(url):
+    return quote(url, safe="")
 
 
 class Syncer:
     """Runs one sync at a time in the background and reports how far it got."""
 
-    def __init__(self, cache, make_api):
+    def __init__(self, cache, make_api, base_url=""):
         self.cache = cache
         self.make_api = make_api  # () -> Canvas client; a new one per worker thread
+        self.base_url = base_url
+        self._local = threading.local()
         self._lock = threading.Lock()
         self._status = {"running": False, "done": 0, "total": 0, "error": None, "failed": 0,
                         "started_at": None, "finished_at": cache.get_state("last_sync")}
@@ -376,7 +433,7 @@ class Syncer:
             self._status.update(running=True, started_at=self._status["started_at"] or time.time())
         try:
             api = self.make_api()
-            courses = fetch_courses(api)
+            courses = fetch_courses(api, self.base_url)
             self.cache.replace_courses(courses)
             synced = {c["id"]: c for c in self.cache.courses()}
             todo = [c["id"] for c in courses if not (c["finished"] and synced[c["id"]]["synced_at"]
@@ -401,9 +458,29 @@ class Syncer:
         finally:
             self._set(running=False)
 
+    def _api(self):
+        """This thread's own Canvas client."""
+        if getattr(self._local, "api", None) is None:
+            self._local.api = self.make_api()
+        return self._local.api
+
+    def _get_one(self, path):
+        try:
+            return self._api().get(path)
+        except CanvasError as e:
+            return e
+
+    def _get_many(self, paths):
+        if len(paths) < 2:
+            return [self._get_one(p) for p in paths]
+        with ThreadPoolExecutor(ITEM_WORKERS) as pool:
+            return list(pool.map(self._get_one, paths))
+
     def _sync_course(self, course_id):
         try:
-            self.cache.replace_course_data(course_id, fetch_course(self.make_api(), course_id), SYNC_VERSION)
+            data = fetch_course(self.make_api(), course_id, self.base_url,
+                                {"pages": self.cache.page_versions(course_id)}, self._get_many)
+            self.cache.replace_course_data(course_id, data, SYNC_VERSION)
         except SignInError:
             raise
         except Exception as e:

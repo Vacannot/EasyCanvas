@@ -11,10 +11,15 @@ import urllib.request
 from pathlib import Path
 
 import app as app_module
+import content
+import relevance
 import sync
-from cache import Cache
+from cache import Cache, is_updated
+from files import FileError, Files
 from settings import CanvasError, SignInError
 from sync import Syncer
+
+BASE = "https://canvas.example"
 
 
 def assignment(id, name, types=("online_upload",), due=None, sub=None, **extra):
@@ -49,6 +54,12 @@ class FakeCanvas:
             raise value
         return value
 
+    def download(self, url, dest, size=None):
+        self.calls.append("download " + url)
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        Path(dest).write_bytes(self.data["downloads"][url])
+        return "downloaded"
+
 
 def canvas_data():
     return {
@@ -62,7 +73,13 @@ def canvas_data():
             {"id": 1, "name": "Linear Algebra"},  # also current: listed once
         ],
         "courses/1/assignments": [
-            assignment(11, "Hand-in 1", due="2026-12-20T22:59:00Z"),
+            assignment(11, "Hand-in 1", due="2026-12-20T22:59:00Z",
+                       description='<p>Read <a href="/courses/1/pages/reading-guide">the guide</a> and the '
+                                   '<a href="https://canvas.example/courses/1/files/701/download">slides</a>.</p>'
+                                   '<script>alert(1)</script><img src="x" onerror="alert(2)">',
+                       rubric=[{"id": "c1", "description": "Correctness", "points": 5,
+                                "ratings": [{"id": "r1", "description": "Full marks", "points": 5},
+                                            {"id": "r2", "description": "Some errors", "points": 3}]}]),
             assignment(12, "Quiz 1", types=("online_quiz",), quiz_id=120,
                        sub={"workflow_state": "graded", "score": 8, "grade": "8", "submitted_at": "2026-12-01T10:00:00Z"}),
             assignment(13, "Reading", types=("not_graded",)),
@@ -100,13 +117,39 @@ def canvas_data():
             {"id": 902, "full_name": "course files/Lectures"},
         ],
         "courses/1/files": [
-            {"id": 701, "folder_id": 902, "display_name": "Lecture 1.pdf", "size": 123456,
-             "content-type": "application/pdf", "updated_at": "2026-09-02T08:00:00Z",
+            {"id": 701, "folder_id": 902, "display_name": "Lecture 1.pdf", "size": 5,
+             "content-type": "application/pdf", "updated_at": "2026-09-02T08:00:00Z", "modified_at": "2026-09-02T08:00:00Z",
              "url": "https://canvas.example/files/701/download?download_frd=1&verifier=SECRET"},
             {"id": 702, "folder_id": 901, "display_name": "Syllabus.pdf", "size": 2000},
         ],
         "courses/1/files/703": {"id": 703, "folder_id": 902, "display_name": "Exercises.pdf", "size": 999,
                                 "updated_at": "2026-10-01T08:00:00Z"},
+        "courses/1/pages/reading-guide": {"url": "reading-guide", "title": "Reading guide", "updated_at": "2026-11-01T10:00:00Z",
+                                          "body": '<p>See <a href="/courses/1/files/702">the syllabus</a>.</p>'},
+        "courses/1/pages/start": {"url": "start", "title": "Start here", "body": "<h2>Welcome</h2>", "front_page": True},
+        "courses/1/pages/lab-rules": {"url": "lab-rules", "title": "Lab rules", "updated_at": "2026-09-05T10:00:00Z",
+                                      "body": '<p>Rules</p><img src="/courses/1/files/705/preview" alt="lab photo">'},
+        "courses/1/students/submissions": [
+            {"assignment_id": 11, "user_id": 5, "workflow_state": "graded", "score": 7, "grade": "7",
+             "submitted_at": "2026-12-19T10:00:00Z", "submission_type": "online_upload", "attempt": 1,
+             "attachments": [{"display_name": "answer.pdf", "size": 100,
+                              "url": "https://canvas.example/files/9/download?verifier=SUBMISSION"}],
+             "submission_comments": [{"author_name": "Teacher", "comment": "Good work", "created_at": "2026-12-20T10:00:00Z",
+                                      "attachments": [{"display_name": "notes.pdf"}]}],
+             "rubric_assessment": {"c1": {"points": 3, "rating_id": "r2", "comments": "Check step 2"}}},
+            {"assignment_id": 13, "user_id": 5, "workflow_state": "unsubmitted"},  # not a task: left out
+        ],
+        "courses/1/files/701": {"id": 701, "display_name": "Lecture 1.pdf", "size": 5, "updated_at": "2026-09-02T08:00:00Z",
+                                "modified_at": "2026-09-02T08:00:00Z",
+                                "url": "https://canvas.example/files/701/download?verifier=V1"},
+        "courses/1/files/702": {"id": 702, "display_name": "Syllabus.pdf", "size": 2000, "locked_for_user": True},
+        "courses/1/files/705": {"id": 705, "display_name": "photo.png", "size": 4, "content-type": "image/png",
+                                "url": "https://canvas.example/files/705/download?verifier=P"},
+        "courses/1/files/706": {"id": 706, "display_name": "diagram.svg", "size": 30, "content-type": "image/svg+xml",
+                                "url": "https://canvas.example/files/706/download?verifier=S"},
+        "downloads": {"https://canvas.example/files/706/download?verifier=S": b"<svg><script>alert(1)</script></svg>","https://canvas.example/files/701/download?verifier=V1": b"%PDF1",
+                      "https://canvas.example/files/701/download?verifier=V2": b"%PDF2!",
+                      "https://canvas.example/files/705/download?verifier=P": b"\x89PNG"},
         "courses/1/discussion_topics": [
             {"id": 1001, "title": "Welcome", "posted_at": "2026-09-01T08:00:00Z",
              "author": {"display_name": "Teacher"}, "message": "<p>Hello <b>class</b>!</p>" + "x" * 500},
@@ -119,7 +162,7 @@ class SyncTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.cache = Cache(Path(self.tmp.name) / "cache.sqlite3")
         self.fake = FakeCanvas(canvas_data())
-        self.syncer = Syncer(self.cache, lambda: self.fake)
+        self.syncer = Syncer(self.cache, lambda: self.fake, BASE)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -131,6 +174,7 @@ class SyncTests(unittest.TestCase):
         self.assertFalse(courses[1]["finished"])
         self.assertTrue(courses[3]["finished"])
         self.assertEqual([c["id"] for c in self.cache.courses()][-1], 3, "finished courses come last")
+        self.assertEqual(courses[1]["html_url"], "https://canvas.example/courses/1")
 
     def test_old_active_courses_count_as_finished(self):
         # Chalmers keeps old enrollments active and ends terms years later: go by the dates instead
@@ -190,9 +234,9 @@ class SyncTests(unittest.TestCase):
         self.assertEqual([c for c in self.cache.courses() if c["id"] == 1][0]["notes"], [])
 
     def test_html_text(self):
-        self.assertEqual(sync.html_text("<p>One <b>bold</b>!</p><p>Two</p><script>x()</script>&amp; more"),
+        self.assertEqual(content.text("<p>One <b>bold</b>!</p><p>Two</p><script>x()</script>&amp; more"),
                          "One bold! Two & more")
-        self.assertEqual(sync.html_text(None), "")
+        self.assertEqual(content.text(None), "")
 
     def test_closed_area_is_noted_and_the_rest_kept(self):
         self.fake.data["courses/1/files"] = CanvasError(403, "https://canvas.example/api/v1/courses/1/files")
@@ -202,7 +246,7 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(course["error"])
         self.assertTrue(any("Files" in n for n in course["notes"]))
         m = self.cache.material(1)
-        self.assertEqual(sorted(f["name"] for f in m["files"]), ["Exercises.pdf", "Lecture 1 slides", "Old notes.pdf"],
+        self.assertEqual(sorted(f["name"] for f in m["files"]), ["Exercises.pdf", "Lecture 1.pdf", "Old notes.pdf"],
                          "files linked from modules are still listed")
         self.assertEqual(len(m["modules"]), 2)
 
@@ -237,6 +281,47 @@ class SyncTests(unittest.TestCase):
         with old.connect() as conn:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(course_sync)")}
         self.assertTrue({"sync_version", "notes"} <= cols)
+
+    def test_page_text_links_and_submissions(self):
+        self.syncer.run()
+        page = self.cache.page(1, "reading-guide")
+        self.assertIn("the syllabus", page["body"])
+        graph = self.cache.course_graph(1)
+        links = {(l["from_type"], l["from_id"], l["to_type"], l["to_id"]) for l in graph["links"]}
+        self.assertIn(("task", "11", "page", "reading-guide"), links)
+        self.assertIn(("task", "11", "file", "701"), links)
+        self.assertIn(("page", "reading-guide", "file", "702"), links)
+        self.assertIn(("page", "lab-rules", "file", "705"), links)
+        task = self.cache.task(11)
+        self.assertEqual(json.loads(task["submission_raw"])["submission_comments"][0]["comment"], "Good work")
+        self.assertIsNone(self.cache.task(13))
+
+    def test_unchanged_pages_not_fetched_again(self):
+        self.syncer.run()
+        first = self.fake.calls.count("courses/1/pages/reading-guide")
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/1/pages/reading-guide"), first, "unchanged: kept")
+        self.assertEqual(self.fake.calls.count("courses/1/pages/lab-rules"), first, "module page fetched recently: kept")
+        self.fake.data["courses/1/pages"][0]["updated_at"] = "2026-12-01T10:00:00Z"  # changed in Canvas
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/1/pages/reading-guide"), first + 1)
+
+    def test_module_pages_refreshed_after_a_while(self):
+        self.syncer.run()
+        with self.cache.connect() as db:
+            db.execute("UPDATE pages SET fetched_at = fetched_at - 13 * 3600 WHERE url = 'lab-rules'")
+        before = self.fake.calls.count("courses/1/pages/lab-rules")
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/1/pages/lab-rules"), before + 1)
+
+    def test_closed_external_tool(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 18, tzinfo=timezone.utc)
+        mobius = {"submission_types": ["external_tool"], "locked_for_user": True, "due_at": "2026-12-01T22:59:00Z"}
+        self.assertEqual(sync.status(mobius, now), "closed")
+        self.assertEqual(sync.status(dict(mobius, locked_for_user=False), now), "todo", "still open in Canvas")
+        self.assertEqual(sync.status(dict(mobius, due_at="2027-01-01T00:00:00Z"), now), "todo", "not due yet")
+        self.assertEqual(sync.status(dict(mobius, submission={"score": 1}), now), "graded")
 
     def test_one_course_failing_keeps_the_rest(self):
         self.syncer.run()
@@ -283,14 +368,196 @@ class SyncTests(unittest.TestCase):
         self.assertIsNotNone(again.status()["finished_at"])
 
 
+class ContentTests(unittest.TestCase):
+    def resolve(self, info, use):
+        if info["kind"] == "file":
+            return f"/files/{info['id']}/image" if use == "image" else f"/#/file/{info['id']}"
+        if info["kind"] == "page" and use == "link":
+            return f"/#/course/{info['course_id']}/page/{info['url']}"
+        return None
+
+    def clean(self, body):
+        return content.clean(body, BASE, self.resolve)
+
+    def test_dangerous_things_removed(self):
+        out = self.clean('<p onclick="x()">Hi<script>alert(1)</script></p><style>p{}</style>'
+                         '<a href="javascript:alert(1)">bad</a><img src="x" onerror="alert(2)">'
+                         '<form action="/x"><input name="q"></form><object data="x"></object>'
+                         '<svg><script>alert(3)</script></svg><a href="data:text/html,hi">data</a>')
+        for bad in ("script", "onclick", "onerror", "javascript", "<style", "<form", "<input", "<object", "<svg", "data:text"):
+            self.assertNotIn(bad, out)
+        self.assertIn("<p>Hi</p>", out)
+
+    def test_links_point_into_the_app(self):
+        out = self.clean('<a href="/courses/1/files/7/download?wrap=1">notes</a> '
+                         '<a href="https://canvas.example/courses/1/pages/intro">intro</a> '
+                         '<a href="/courses/1/assignments/5">task</a> <a href="https://example.org/x">site</a>')
+        self.assertIn('href="/#/file/7" target="_top"', out)
+        self.assertIn('href="/#/course/1/page/intro" target="_top"', out)
+        self.assertIn('href="https://canvas.example/courses/1/assignments/5" target="_blank"', out, "unknown: to Canvas")
+        self.assertIn('href="https://example.org/x" target="_blank" rel="noopener noreferrer"', out)
+
+    def test_pictures_and_videos(self):
+        out = self.clean('<img src="/courses/1/files/8/preview" alt="graph">'
+                         '<img src="/equation_images/x%5E2" alt="x^2">'
+                         '<img src="/users/3/files/9/preview" alt="other">'
+                         '<img src="http://plain.example/a.png" alt="insecure">'
+                         '<iframe src="https://play.chalmers.se/embed/1" title="Lecture 3"></iframe>')
+        self.assertIn('src="/files/8/image"', out)
+        self.assertIn('src="https://canvas.example/equation_images/x%5E2"', out)
+        self.assertIn('src="/files/9/image"', out)
+        self.assertIn("[insecure]", out, "a picture that can't be shown keeps its description")
+        self.assertIn("Lecture 3 (opens in a new tab)", out)
+        self.assertNotIn("<iframe", out)
+
+    def test_styles_and_broken_html(self):
+        out = self.clean('<p style="color:red; text-align:center; background:url(x)">a<b>b<i>c</p><table><tr><td>1')
+        self.assertIn('style="text-align: center"', out)
+        self.assertNotIn("color", out)
+        self.assertNotIn("url(", out)
+        self.assertEqual(out.count("<b>"), out.count("</b>"))
+        self.assertTrue(out.endswith("</table>"))
+
+    def test_links_found(self):
+        found = content.links('<a href="/courses/1/files/7">a</a><img src="/courses/1/files/8/preview">'
+                              '<a href="/courses/1/pages/intro#part">b</a><a href="/courses/1/quizzes/4">c</a>'
+                              '<a href="/courses/1/files?preview=9">d</a><a href="/courses/1/files/7/download">again</a>'
+                              '<a href="/courses/1/modules/items/55">e</a><a href="https://example.org">f</a>', BASE)
+        kinds = [(f["kind"], f.get("id") or f.get("url"), f["as"]) for f in found]
+        self.assertEqual(kinds, [("file", 7, "link"), ("file", 8, "image"), ("page", "intro", "link"),
+                                 ("quiz", 4, "link"), ("file", 9, "link"), ("module_item", 55, "link"),
+                                 ("url", "https://example.org", "link")])
+
+
+class RelevanceTests(unittest.TestCase):
+    def graph(self):
+        files = [{"id": i, "name": n, "folder": "", "size": 1, "content_type": "", "created_at": None,
+                  "updated_at": None, "modified_at": None, "locked": 0}
+                 for i, n in [(1, "Uppgift 3.pdf"), (2, "Uppgift 2.pdf"), (3, "Lab-PM.pdf"), (4, "Formelblad.pdf"),
+                              (5, "Random.pdf"), (6, "Uppgift 3.pdf"), (7, "Brandsäkerhet regler.pdf")]]
+        pages = [{"url": "info", "title": "Information om inlämningar", "updated_at": None, "locked": 0},
+                 {"url": "guide", "title": "Guide", "updated_at": None, "locked": 0}]
+        items = [  # module 1: two parts; the task sits in the second
+            {"id": 10, "module_id": 1, "position": 1, "indent": 0, "title": "Intro", "type": "SubHeader", "content_id": None, "page_url": None, "due_at": None},
+            {"id": 11, "module_id": 1, "position": 2, "indent": 0, "title": "Random", "type": "File", "content_id": 5, "page_url": None, "due_at": None},
+            {"id": 12, "module_id": 1, "position": 3, "indent": 0, "title": "Hand-ins", "type": "SubHeader", "content_id": None, "page_url": None, "due_at": None},
+            {"id": 13, "module_id": 1, "position": 4, "indent": 0, "title": "Inl. uppg. 3", "type": "Assignment", "content_id": 100, "page_url": None, "due_at": None},
+            {"id": 14, "module_id": 1, "position": 5, "indent": 0, "title": "Formelblad", "type": "File", "content_id": 4, "page_url": None, "due_at": None},
+            {"id": 15, "module_id": 2, "position": 1, "indent": 0, "title": "Guide", "type": "Page", "content_id": None, "page_url": "guide", "due_at": None},
+            {"id": 16, "module_id": 2, "position": 2, "indent": 0, "title": "Lab-PM", "type": "File", "content_id": 3, "page_url": None, "due_at": None},
+        ]
+        links = [{"from_type": "task", "from_id": "100", "to_type": "page", "to_id": "info", "as_image": 0},
+                 {"from_type": "page", "from_id": "info", "to_type": "file", "to_id": "1", "as_image": 0},
+                 {"from_type": "task", "from_id": "100", "to_type": "page", "to_id": "guide", "as_image": 0}]
+        return {"files": files, "pages": pages, "items": items, "links": links,
+                "modules": [{"id": 1, "name": "Week 3", "position": 1, "unlock_at": None},
+                            {"id": 2, "name": "Labs", "position": 2, "unlock_at": None}], "tasks": []}
+
+    def test_rules(self):
+        task = {"id": 100, "name": "Inl. uppg. 3", "due_at": None, "quiz_id": None, "discussion_id": None}
+        out = relevance.suggest(task, self.graph())
+        main = {(c["type"], c.get("id") or c.get("url")): c for c in out["main"]}
+        self.assertIn("Linked from the task", main[("page", "info")]["reasons"])
+        self.assertTrue(any("which the task links to" in r for r in main[("file", 1)]["reasons"]), "one step away")
+        self.assertTrue(any("Same part of module" in r for r in main[("file", 4)]["reasons"]))
+        self.assertTrue(any("Next to “Guide”" in r for r in main[("file", 3)]["reasons"]))
+        self.assertNotIn(("file", 5), main, "other part of the module, no other reason")
+        self.assertNotIn(("file", 2), main, "wrong number")
+        self.assertNotIn(("file", 6), main, "same name as file 1: shown once")
+        self.assertEqual(out["main"][0]["url"], "info", "strongest first")
+
+    def test_names(self):
+        self.assertEqual(relevance.tokens("Inl. uppg. 3 - Möbius"), ({"uppg", "mobius"}, {3}, set()))
+        self.assertEqual(relevance.tokens("Dugga2023-lösningar.pdf"), ({"dugga", "losn"}, set(), {2023}))
+        task = {"id": 200, "name": "Test i brandsäkerhet", "due_at": None, "quiz_id": None, "discussion_id": None}
+        g = self.graph()
+        g["files"].append({"id": 8, "name": "Säkerhet.pdf", "folder": "", "size": 1, "content_type": "",
+                           "created_at": None, "updated_at": None, "modified_at": None, "locked": 0})
+        out = relevance.suggest(task, g)
+        names = {c["name"]: c for c in out["main"] + out["maybe"]}
+        self.assertIn("Säkerhet.pdf", names, "Swedish compound words match")
+        self.assertIn("“Säkerhet”", names["Säkerhet.pdf"]["reasons"][0], "reasons quote the name as written")
+
+
+class FileTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = Cache(Path(self.tmp.name) / "cache.sqlite3")
+        self.fake = FakeCanvas(canvas_data())
+        Syncer(self.cache, lambda: self.fake, BASE).run()
+        self.data = Path(self.tmp.name) / "data"
+        self.files = Files(self.cache, lambda: self.fake, self.data)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_download_and_never_overwrite(self):
+        f = self.files.download(701)
+        path = self.files.local_path(701)
+        self.assertEqual(path.read_bytes(), b"%PDF1")
+        self.assertTrue(str(path).startswith(str(self.data.resolve())))
+        self.assertFalse(f["updated"])
+        self.files.download(701)  # same version: nothing fetched
+        self.assertEqual(self.fake.calls.count("download https://canvas.example/files/701/download?verifier=V1"), 1)
+        # Canvas gets a new version: sync marks it updated, the local file stays as it was
+        self.fake.data["courses/1/files"][0].update(size=6, modified_at="2026-12-10T08:00:00Z")
+        Syncer(self.cache, lambda: self.fake, BASE).run()
+        self.assertTrue(self.cache.file(701)["updated"])
+        self.assertEqual([x["id"] for x in self.cache.updated_files()], [701])
+        self.assertEqual(path.read_bytes(), b"%PDF1", "never replaced behind your back")
+        # fetching the new version keeps the old copy
+        self.fake.data["courses/1/files/701"].update(size=6, modified_at="2026-12-10T08:00:00Z",
+                                                     url="https://canvas.example/files/701/download?verifier=V2")
+        f = self.files.download(701)
+        self.assertEqual(self.files.local_path(701).read_bytes(), b"%PDF2!")
+        old = json.loads(f["download"]["old_copies"])
+        self.assertEqual(len(old), 1)
+        self.assertEqual((self.data / old[0]).read_bytes(), b"%PDF1")
+        self.assertIn("(old ", old[0])
+        self.assertFalse(f["updated"])
+
+    def test_locked_and_unknown_files(self):
+        with self.assertRaises(FileError):
+            self.files.download(702)  # locked in Canvas
+        with self.assertRaises(FileError):
+            self.files.download(999)  # not in the list
+
+    def test_names_stay_inside_the_data_folder(self):
+        self.fake.data["courses/1/files/701"]["display_name"] = "..\\..\\evil/../../x.pdf"
+        self.files.download(701)
+        path = self.files.local_path(701)
+        self.assertIn(self.data.resolve(), path.parents)
+        with self.assertRaises(FileError):
+            self.files._abs("../outside.txt")
+
+    def test_pictures(self):
+        path, ctype = self.files.picture(705, 1)
+        self.assertEqual(ctype, "image/png")
+        self.assertEqual(path.read_bytes(), b"\x89PNG")
+        self.files.picture(705, 1)
+        self.assertEqual(self.fake.calls.count("download https://canvas.example/files/705/download?verifier=P"), 1, "cached")
+        self.assertIsNone(self.files.picture(701, 1), "not a picture")
+        path, ctype = self.files.picture(706, 1)
+        self.assertEqual((path.suffix, ctype), (".svg", "image/svg+xml"))
+
+    def test_is_updated(self):
+        self.assertTrue(is_updated({"size": 2, "modified_at": "a"}, {"size": 1, "modified_at": "a"}))
+        self.assertTrue(is_updated({"size": 1, "modified_at": "b"}, {"size": 1, "modified_at": "a"}))
+        self.assertFalse(is_updated({"size": 1, "modified_at": "a", "updated_at": "z"}, {"size": 1, "modified_at": "a", "updated_at": "y"}),
+                         "renamed or moved only")
+        self.assertFalse(is_updated({"size": None}, {"size": 1}), "no longer visible: nothing to compare")
+
+
 class ServerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.cache = Cache(Path(cls.tmp.name) / "cache.sqlite3")
-        cls.syncer = Syncer(cls.cache, lambda: FakeCanvas(canvas_data()))
+        cls.fake = FakeCanvas(canvas_data())
+        cls.syncer = Syncer(cls.cache, lambda: cls.fake, BASE)
         cls.syncer.run()
-        cls.app = app_module.App(cls.cache, cls.syncer, 0)
+        cls.files = Files(cls.cache, lambda: cls.fake, Path(cls.tmp.name) / "data")
+        cls.app = app_module.App(cls.cache, cls.syncer, 0, cls.files, BASE)
         cls.server = app_module.make_server(cls.app)
         cls.base = f"http://127.0.0.1:{cls.app.port}"
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -362,6 +629,81 @@ class ServerTests(unittest.TestCase):
 
     def test_other_host_refused(self):
         self.assertEqual(self.request("/api/courses", headers={"Host": "evil.example"})[0], 403)
+
+    def test_other_sites_refused(self):
+        self.assertEqual(self.request("/api/courses", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.request("/files/701/view", headers={"Sec-Fetch-Site": "cross-site"})[0], 403)
+        self.assertEqual(self.request("/api/courses", headers={"Sec-Fetch-Site": "same-origin"})[0], 200)
+        # opening the app from a link elsewhere is fine; its data isn't
+        self.assertEqual(self.request("/", headers={"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})[0], 200)
+
+    def test_page_security_policy(self):
+        _, headers, _ = self.request("/")
+        policy = headers["Content-Security-Policy"]
+        self.assertIn("script-src 'self'", policy)
+        self.assertNotIn("unsafe-eval", policy)
+
+    def test_task_detail(self):
+        status, _, body = self.request("/api/task?id=11")
+        self.assertEqual(status, 200)
+        t = json.loads(body)
+        self.assertIn("the guide", t["description"])
+        self.assertNotIn("script", t["description"])
+        self.assertNotIn("onerror", t["description"])
+        self.assertIn('href="/#/course/1/page/reading-guide"', t["description"])
+        self.assertEqual(t["rubric"][0]["ratings"][1]["description"], "Some errors")
+        self.assertEqual(t["submission"]["rubric"]["c1"]["rating_id"], "r2")
+        self.assertEqual(t["submission"]["files"], [{"name": "answer.pdf", "size": 100}])
+        self.assertEqual(t["submission"]["comments"][0]["files"], ["notes.pdf"])
+        self.assertNotIn(b"verifier", body, "no file links from Canvas")
+        names = [c["name"] for c in t["material"]["main"]]
+        self.assertEqual(set(names[:2]), {"Reading guide", "Lecture 1.pdf"}, "linked from the task first")
+        self.assertIn("Syllabus.pdf", names, "one step away")
+        self.assertEqual(self.request("/api/task?id=999")[0], 404)
+
+    def test_page(self):
+        p = json.loads(self.request("/api/page?course_id=1&url=lab-rules")[2])
+        self.assertIn('src="/files/705/image?course=1"', p["html"])
+        self.assertEqual(self.request("/api/page?course_id=1&url=nope")[0], 404)
+
+    def test_download_view_and_hide(self):
+        self.assertEqual(self.request("/files/701/view")[0], 404, "not downloaded yet")
+        req = urllib.request.Request(self.base + "/api/download", data=b'{"file_id": 701}', method="POST",
+                                     headers={"X-Canvas-App": "1", "Content-Type": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=10) as resp:
+            info = json.loads(resp.read())
+        self.assertTrue(info["download"]["present"])
+        self.assertEqual(info["download"]["kind"], "pdf")
+        status, headers, body = self.request("/files/701/view")
+        self.assertEqual((status, body), (200, b"%PDF1"))
+        self.assertEqual(headers["Content-Type"], "application/pdf")
+        self.assertIn("inline", headers["Content-Disposition"])
+        status, headers, body = self.request("/files/705/image?course=1")
+        self.assertEqual((status, headers["Content-Type"]), (200, "image/png"))
+        self.assertEqual(headers["Content-Security-Policy"], "sandbox")
+        status, headers, _ = self.request("/files/706/image?course=1")
+        self.assertEqual((status, headers["Content-Security-Policy"]), (200, "sandbox"), "an SVG opened on its own can't run")
+        # hide a task, then show it again
+        req = urllib.request.Request(self.base + "/api/hide", data=b'{"kind": "task", "id": 16, "hidden": true}',
+                                     method="POST", headers={"X-Canvas-App": "1"})
+        with opener.open(req, timeout=10) as resp:
+            self.assertEqual(json.loads(resp.read())["tasks"], [16])
+        req = urllib.request.Request(self.base + "/api/hide", data=b'{"kind": "task", "id": 16, "hidden": false}',
+                                     method="POST", headers={"X-Canvas-App": "1"})
+        with opener.open(req, timeout=10) as resp:
+            self.assertEqual(json.loads(resp.read())["tasks"], [])
+
+    def test_text_files_never_run(self):
+        self.cache.save_download({"file_id": 702, "course_id": 1, "name": "page.html", "path": "files/1/702-page.html",
+                                  "size": 10, "updated_at": None, "modified_at": None, "fetched_at": 1.0, "old_copies": "[]"})
+        target = Path(self.tmp.name) / "data" / "files" / "1" / "702-page.html"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("<script>alert(1)</script>")
+        status, headers, _ = self.request("/files/702/view")
+        self.assertEqual(status, 200)
+        self.assertTrue(headers["Content-Type"].startswith("text/plain"))
+        self.assertEqual(headers["Content-Security-Policy"], "sandbox")
 
 
 if __name__ == "__main__":

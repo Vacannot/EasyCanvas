@@ -11,57 +11,240 @@ import argparse
 import json
 import logging
 import mimetypes
+import re
 import sys
 import threading
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
+import content
+import relevance
 import settings
 from cache import Cache
+from files import FileError, Files, view_kind
 from sync import Syncer
 
 log = logging.getLogger("canvas-app")
 
+MAX_BODY = 64 * 1024  # POST bodies are small JSON
+
+# The page may load only its own scripts. Pictures may come from Canvas (equations) and https sites. Canvas
+# content is shown in sandboxed frames made from srcdoc, which inherit this policy too.
+PAGE_POLICY = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+               "img-src 'self' https: data:; frame-src 'self'; object-src 'none'; base-uri 'none'; "
+               "form-action 'none'; frame-ancestors 'self'")
+
+
+def _int(query, name):
+    value = query.get(name, [""])[0]
+    return int(value) if value.isdigit() else None
+
 
 class App:
-    def __init__(self, cache, syncer, port):
+    def __init__(self, cache, syncer, port, files=None, base_url=None):
         self.cache, self.syncer, self.port = cache, syncer, port
+        self.files = files
+        self.base_url = base_url or settings.BASE_URL
 
-    # each handler returns (status, JSON-able body)
-    def api_status(self, query):
-        return HTTPStatus.OK, {"sync": self.syncer.status(), "base_url": settings.BASE_URL}
+    # ---------- Canvas HTML ----------
+    def resolver(self):
+        """Points Canvas links in cleaned HTML at the app's own views (see content.clean)."""
+        cache = self.cache
+        known_courses = {c["id"] for c in cache.courses()}
 
-    def api_courses(self, query):
+        def resolve(info, use):
+            kind = info["kind"]
+            if kind == "module_item":
+                it = cache.module_item(info["id"])
+                if not it:
+                    return None
+                if it["type"] == "File":
+                    info = {"kind": "file", "course_id": it["course_id"], "id": it["content_id"]}
+                elif it["type"] == "Page":
+                    info = {"kind": "page", "course_id": it["course_id"], "url": it["page_url"]}
+                elif it["type"] in ("Assignment", "Quiz", "Discussion"):
+                    info = {"kind": it["type"].lower(), "course_id": it["course_id"], "id": it["content_id"]}
+                else:
+                    return None
+                kind = info["kind"]
+            if kind == "file":
+                if use == "image":
+                    course = f"?course={info['course_id']}" if info.get("course_id") else ""
+                    return f"/files/{info['id']}/image{course}"
+                return f"/#/file/{info['id']}"
+            if use == "image":
+                return None
+            if kind == "page" and info.get("course_id") in known_courses:
+                return f"/#/course/{info['course_id']}/page/{quote(info['url'], safe='')}"
+            if kind in ("assignment", "quiz", "discussion"):
+                task = cache.find_task(kind, info["id"])
+                return f"/#/task/{task}" if task else None
+            return None
+        return resolve
+
+    def clean(self, body):
+        return content.clean(body, self.base_url, self.resolver())
+
+    # ---------- GET: each returns (status, JSON-able body) ----------
+    def api_status(self, query, body=None):
+        return HTTPStatus.OK, {"sync": self.syncer.status(), "base_url": self.base_url}
+
+    def api_courses(self, query, body=None):
         return HTTPStatus.OK, {"courses": self.cache.courses()}
 
-    def api_tasks(self, query):
+    def api_tasks(self, query, body=None):
         course = query.get("course_id", [None])[0]
         if course is not None and not course.isdigit():
             return HTTPStatus.BAD_REQUEST, {"error": "course_id must be a number"}
         return HTTPStatus.OK, {"tasks": self.cache.tasks(int(course) if course else None)}
 
-    def api_material(self, query):
-        course = query.get("course_id", [""])[0]
-        if not course.isdigit():
+    def api_material(self, query, body=None):
+        course = _int(query, "course_id")
+        if course is None:
             return HTTPStatus.BAD_REQUEST, {"error": "course_id must be a number"}
-        return HTTPStatus.OK, self.cache.material(int(course))
+        return HTTPStatus.OK, self.cache.material(course)
 
-    def api_announcements(self, query):
+    def api_announcements(self, query, body=None):
         limit = query.get("limit", ["50"])[0]
         if not limit.isdigit():
             return HTTPStatus.BAD_REQUEST, {"error": "limit must be a number"}
         since = query.get("since", [None])[0]
         return HTTPStatus.OK, {"announcements": self.cache.announcements(since, min(int(limit), 500))}
 
-    def api_sync(self, query):
+    def api_announcement(self, query, body=None):
+        ann_id = _int(query, "id")
+        with self.cache.connect() as db:
+            row = db.execute("SELECT * FROM announcements WHERE id = ?", (ann_id,)).fetchone()
+        if not row:
+            return HTTPStatus.NOT_FOUND, {"error": "No such announcement."}
+        out = {k: row[k] for k in ("id", "course_id", "title", "posted_at", "author", "html_url")}
+        out["html"] = self.clean(row["message"])
+        return HTTPStatus.OK, out
+
+    def api_page(self, query, body=None):
+        course, url = _int(query, "course_id"), query.get("url", [""])[0]
+        page = self.cache.page(course, url) if course is not None and url else None
+        if not page:
+            return HTTPStatus.NOT_FOUND, {"error": "This page isn't in the app. Sync, then try again."}
+        out = {k: page[k] for k in ("course_id", "course_name", "url", "title", "updated_at", "html_url")}
+        out["locked"] = bool(page["locked"])
+        out["fetched"] = page["body"] is not None
+        out["html"] = self.clean(page["body"] or "")
+        return HTTPStatus.OK, out
+
+    def api_task(self, query, body=None):
+        task = self.cache.task(_int(query, "id") or -1)
+        if not task:
+            return HTTPStatus.NOT_FOUND, {"error": "This task isn't in the app. Sync, then try again."}
+        raw = json.loads(task["raw"] or "{}")
+        sub = json.loads(task["submission_raw"] or "null") or raw.get("submission") or {}
+        keep = ("id", "course_id", "course_name", "course_code", "name", "kind", "due_at", "unlock_at", "lock_at",
+                "points", "status", "score", "grade", "submitted_at", "html_url", "quiz_id", "discussion_id")
+        out = {k: task[k] for k in keep}
+        out.update(hand_in=json.loads(task["hand_in"] or "[]"), late=bool(task["late"]), locked=bool(task["locked"]),
+                   allowed_attempts=raw.get("allowed_attempts"), grading_type=raw.get("grading_type"),
+                   lock_explanation=content.text(raw.get("lock_explanation")) or None,
+                   hidden=task["id"] in self.cache.hidden()["tasks"])
+        out["description"] = self.clean(raw.get("description") or "")
+        out["rubric"] = [{
+            "id": c.get("id"), "description": c.get("description") or "", "long_description": c.get("long_description") or "",
+            "points": c.get("points"),
+            "ratings": [{"id": r.get("id"), "description": r.get("description") or "", "points": r.get("points"),
+                         "long_description": r.get("long_description") or ""} for r in c.get("ratings") or []],
+        } for c in raw.get("rubric") or []]
+        assessment = sub.get("rubric_assessment") or {}
+        out["submission"] = {
+            "state": sub.get("workflow_state"), "submitted_at": sub.get("submitted_at"), "late": bool(sub.get("late")),
+            "missing": bool(sub.get("missing")), "excused": bool(sub.get("excused")), "attempt": sub.get("attempt"),
+            "score": sub.get("score"), "grade": sub.get("grade"), "graded_at": sub.get("graded_at"),
+            "type": sub.get("submission_type"), "url": sub.get("url") if sub.get("submission_type") == "online_url" else None,
+            "body": self.clean(sub.get("body") or "") if sub.get("body") else None,
+            "files": [{"name": a.get("display_name") or a.get("filename"), "size": a.get("size")}
+                      for a in sub.get("attachments") or []],
+            "comments": [{"author": c.get("author_name"), "created_at": c.get("created_at"), "comment": c.get("comment") or "",
+                          "files": [a.get("display_name") or a.get("filename") for a in c.get("attachments") or []]}
+                         for c in sub.get("submission_comments") or []],
+            "rubric": {cid: {"points": v.get("points"), "rating_id": v.get("rating_id"), "comments": v.get("comments") or ""}
+                       for cid, v in assessment.items()},
+            "canvas_url": f"{task['html_url']}/submissions/{sub['user_id']}" if task["html_url"] and sub.get("user_id") else None,
+        }
+        out["material"] = relevance.suggest(task, self.cache.course_graph(task["course_id"]))
+        downloads = self.cache.downloads()
+        for c in out["material"]["main"] + out["material"]["maybe"]:
+            if c["type"] == "file":
+                c["downloaded"] = c["id"] in downloads
+        return HTTPStatus.OK, out
+
+    def api_file(self, query, body=None):
+        f = self.cache.file(_int(query, "id") or -1)
+        if not f:
+            return HTTPStatus.NOT_FOUND, {"error": "This file isn't in the app's list."}
+        dl = f.get("download")
+        local = self.files.local_path(f["id"]) if self.files and dl else None
+        keep = ("id", "course_id", "course_name", "name", "folder", "size", "content_type", "created_at",
+                "updated_at", "modified_at", "updated")
+        out = {k: f.get(k) for k in keep}
+        out["locked"] = bool(f.get("locked"))
+        out["canvas_url"] = f"{f['course_url']}/files/{f['id']}" if f.get("course_url") else None
+        out["download"] = None if not dl else {
+            "fetched_at": dl["fetched_at"], "size": dl["size"], "present": bool(local),
+            "kind": view_kind(dl["name"]), "old_copies": len(json.loads(dl["old_copies"] or "[]")),
+        }
+        return HTTPStatus.OK, out
+
+    def api_updated(self, query, body=None):
+        return HTTPStatus.OK, {"files": self.cache.updated_files()}
+
+    def api_hidden(self, query, body=None):
+        return HTTPStatus.OK, self.cache.hidden()
+
+    # ---------- POST ----------
+    def api_sync(self, query, body=None):
         started = self.syncer.start()
         return HTTPStatus.ACCEPTED, {"started": started, "sync": self.syncer.status()}
 
+    def api_download(self, query, body=None):
+        file_id = (body or {}).get("file_id")
+        if not isinstance(file_id, int) or not self.files:
+            return HTTPStatus.BAD_REQUEST, {"error": "file_id must be a number"}
+        try:
+            self.files.download(file_id)
+        except FileError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+        except settings.SignInError:
+            return HTTPStatus.UNAUTHORIZED, {"error": "Canvas did not accept your token: make a new one and save it."}
+        except settings.CanvasError as e:
+            return HTTPStatus.BAD_GATEWAY, {"error": f"Canvas returned an error: {e}"}
+        return self.api_file({"id": [str(file_id)]})
+
+    def api_reveal(self, query, body=None):
+        file_id = (body or {}).get("file_id")
+        if not isinstance(file_id, int) or not self.files:
+            return HTTPStatus.BAD_REQUEST, {"error": "file_id must be a number"}
+        try:
+            self.files.reveal(file_id)
+        except FileError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+        return HTTPStatus.OK, {"ok": True}
+
+    def api_hide(self, query, body=None):
+        body = body or {}
+        kind, item_id, hide = body.get("kind"), body.get("id"), body.get("hidden", True)
+        if kind not in ("task", "course") or not isinstance(item_id, int) or not isinstance(hide, bool):
+            return HTTPStatus.BAD_REQUEST, {"error": "need kind (task or course), id and hidden (true or false)"}
+        self.cache.set_hidden(kind, item_id, hide)
+        return HTTPStatus.OK, self.cache.hidden()
+
     GET = {"/api/status": api_status, "/api/courses": api_courses, "/api/tasks": api_tasks,
-           "/api/material": api_material, "/api/announcements": api_announcements}
-    POST = {"/api/sync": api_sync}
+           "/api/material": api_material, "/api/announcements": api_announcements,
+           "/api/announcement": api_announcement, "/api/page": api_page, "/api/task": api_task,
+           "/api/file": api_file, "/api/updated": api_updated, "/api/hidden": api_hidden}
+    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide}
+
+
+_FILE_ROUTE = re.compile(r"^/files/(\d+)/(view|image)$")
 
 
 def make_handler(app):
@@ -71,44 +254,57 @@ def make_handler(app):
         def log_message(self, fmt, *args):  # quiet: only errors are logged
             pass
 
-        def _send(self, status, body, ctype="application/json; charset=utf-8"):
+        def _send(self, status, body, ctype="application/json; charset=utf-8", headers=None):
             data = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            for name, value in (headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(data)
 
-        def _guard(self):
-            """Only this computer's own page may use the app: refuse other Host names (DNS rebinding)."""
+        def _guard(self, allow_navigation=False):
+            """Only this computer's own page may use the app: refuse other Host names (DNS rebinding), and
+            requests that other web sites make the browser send (they're marked Sec-Fetch-Site: cross-site)."""
             if self.headers.get("Host", "") not in (f"127.0.0.1:{app.port}", f"localhost:{app.port}"):
                 self._send(HTTPStatus.FORBIDDEN, {"error": "wrong host"})
                 return False
+            site = self.headers.get("Sec-Fetch-Site", "")
+            navigating = self.headers.get("Sec-Fetch-Mode", "") == "navigate"
+            if site == "cross-site" and not (allow_navigation and navigating):
+                self._send(HTTPStatus.FORBIDDEN, {"error": "requests from other sites are refused"})
+                return False
             return True
 
-        def _api(self, routes):
+        def _api(self, routes, body=None):
             url = urlparse(self.path)
             handler = routes.get(url.path)
             if handler is None:
                 self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
                 return
             try:
-                status, body = handler(app, parse_qs(url.query))
+                status, out = handler(app, parse_qs(url.query), body)
             except Exception as e:
                 log.exception("%s failed", url.path)
-                status, body = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(e).__name__}: {e}"}
-            self._send(status, body)
+                status, out = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(e).__name__}: {e}"}
+            self._send(status, out)
 
         def do_GET(self):
-            if not self._guard():
-                return
             path = urlparse(self.path).path
-            if path.startswith("/api/"):
-                self._api(app.GET)
+            if path.startswith(("/api/", "/files/")):
+                if not self._guard():
+                    return
+                if path.startswith("/api/"):
+                    self._api(app.GET)
+                else:
+                    self._file(path)
             else:
-                self._static(path)
+                if self._guard(allow_navigation=True):
+                    self._static(path)
 
         def do_POST(self):
             if not self._guard():
@@ -118,7 +314,61 @@ def make_handler(app):
             if self.headers.get("X-Canvas-App") != "1":
                 self._send(HTTPStatus.FORBIDDEN, {"error": "missing X-Canvas-App header"})
                 return
-            self._api(app.POST)
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > MAX_BODY:
+                self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large"})
+                return
+            body = None
+            if length:
+                try:
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    self._send(HTTPStatus.BAD_REQUEST, {"error": "the request body must be JSON"})
+                    return
+            self._api(app.POST, body)
+
+        def _file(self, path):
+            m = _FILE_ROUTE.match(path)
+            if not m or not app.files:
+                self._send(HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
+                return
+            file_id, what = int(m.group(1)), m.group(2)
+            try:
+                if what == "image":
+                    course = _int(parse_qs(urlparse(self.path).query), "course")
+                    found = app.files.picture(file_id, course)
+                    if not found:
+                        self._send(HTTPStatus.NOT_FOUND, b"No picture", "text/plain; charset=utf-8")
+                        return
+                    target, ctype = found
+                    self._send(HTTPStatus.OK, target.read_bytes(), ctype,
+                               {"Content-Security-Policy": "sandbox", "Cache-Control": "private, max-age=86400"})
+                    return
+                target = app.files.local_path(file_id)
+            except (FileError, settings.CanvasError) as e:
+                self._send(HTTPStatus.NOT_FOUND, str(e).encode("utf-8"), "text/plain; charset=utf-8")
+                return
+            except settings.SignInError:
+                self._send(HTTPStatus.UNAUTHORIZED, b"Canvas did not accept your token.", "text/plain; charset=utf-8")
+                return
+            if not target:
+                self._send(HTTPStatus.NOT_FOUND, b"This file isn't downloaded.", "text/plain; charset=utf-8")
+                return
+            kind = view_kind(target.name)
+            name = quote(target.name.split("-", 1)[-1])
+            if kind == "pdf":
+                ctype, disposition, extra = "application/pdf", "inline", {}
+            elif kind == "image":
+                ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+                disposition, extra = "inline", {"Content-Security-Policy": "sandbox"}
+            elif kind == "text":
+                # shown as plain text, never as a web page: a teacher's .html or .svg can't run here
+                ctype, disposition, extra = "text/plain; charset=utf-8", "inline", {"Content-Security-Policy": "sandbox"}
+            else:
+                ctype, disposition = "application/octet-stream", "attachment"
+                extra = {"Content-Security-Policy": "sandbox"}
+            extra["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{name}"
+            self._send(HTTPStatus.OK, target.read_bytes(), ctype, extra)
 
         def _static(self, path):
             name = "index.html" if path in ("", "/") else path.lstrip("/")
@@ -129,7 +379,8 @@ def make_handler(app):
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
             if ctype.startswith("text/") or ctype in ("application/javascript",):
                 ctype += "; charset=utf-8"
-            self._send(HTTPStatus.OK, target.read_bytes(), ctype)
+            headers = {"Content-Security-Policy": PAGE_POLICY} if ctype.startswith("text/html") else None
+            self._send(HTTPStatus.OK, target.read_bytes(), ctype, headers)
 
     return Handler
 
@@ -150,8 +401,9 @@ def main(argv=None):
     mimetypes.add_type("application/javascript", ".js")  # Windows' registry sometimes says text/plain
 
     cache = Cache(settings.DB_PATH)
-    syncer = Syncer(cache, settings.canvas)
-    app = App(cache, syncer, args.port)
+    syncer = Syncer(cache, settings.canvas, settings.BASE_URL)
+    files = Files(cache, settings.canvas, settings.DATA_DIR)
+    app = App(cache, syncer, args.port, files, settings.BASE_URL)
     try:
         server = make_server(app)
     except OSError as e:

@@ -78,6 +78,8 @@ CREATE TABLE IF NOT EXISTS pages (
     front_page  INTEGER NOT NULL DEFAULT 0,
     html_url    TEXT,
     locked      INTEGER NOT NULL DEFAULT 0,
+    body        TEXT,                   -- Canvas HTML, cleaned only when shown (content.clean)
+    fetched_at  REAL,                   -- when body was fetched
     PRIMARY KEY (course_id, url)
 );
 CREATE TABLE IF NOT EXISTS files (
@@ -106,12 +108,50 @@ CREATE TABLE IF NOT EXISTS announcements (
 );
 CREATE INDEX IF NOT EXISTS announcements_by_course ON announcements (course_id);
 CREATE INDEX IF NOT EXISTS announcements_by_date ON announcements (posted_at);
+CREATE TABLE IF NOT EXISTS submissions (
+    assignment_id  INTEGER PRIMARY KEY,  -- your submission for this task, with comments and rubric scores
+    course_id      INTEGER NOT NULL,
+    raw            TEXT                  -- Canvas JSON; never sent to the page as it is (it has file links)
+);
+CREATE INDEX IF NOT EXISTS submissions_by_course ON submissions (course_id);
+CREATE TABLE IF NOT EXISTS links (       -- what task descriptions, pages and announcements link to
+    course_id   INTEGER NOT NULL,
+    from_type   TEXT NOT NULL,          -- task, page, announcement
+    from_id     TEXT NOT NULL,          -- task id, page url or announcement id
+    to_type     TEXT NOT NULL,          -- file, page, assignment, quiz, discussion, module_item, url
+    to_id       TEXT NOT NULL,
+    as_image    INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS links_by_course ON links (course_id);
 CREATE TABLE IF NOT EXISTS course_sync (
     course_id     INTEGER PRIMARY KEY,
     synced_at     REAL,
     error         TEXT,
     sync_version  INTEGER,              -- sync.SYNC_VERSION of the last good sync
     notes         TEXT                  -- JSON list: parts of the course closed to students
+);
+-- Your own things: never replaced by a sync.
+CREATE TABLE IF NOT EXISTS downloads (
+    file_id      INTEGER PRIMARY KEY,
+    course_id    INTEGER,
+    name         TEXT NOT NULL,
+    path         TEXT NOT NULL,         -- inside the data folder
+    size         INTEGER,
+    updated_at   TEXT,                  -- Canvas's dates for the version you have
+    modified_at  TEXT,
+    fetched_at   REAL NOT NULL,
+    old_copies   TEXT                   -- JSON list of earlier versions kept next to it
+);
+CREATE TABLE IF NOT EXISTS images (     -- pictures shown inside pages (a cache, not your downloads)
+    file_id       INTEGER PRIMARY KEY,
+    path          TEXT NOT NULL,
+    content_type  TEXT,
+    fetched_at    REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS hidden (     -- tasks and courses you chose to hide (only in the app)
+    kind  TEXT NOT NULL,                -- task, course
+    id    INTEGER NOT NULL,
+    PRIMARY KEY (kind, id)
 );
 CREATE TABLE IF NOT EXISTS state (
     key     TEXT PRIMARY KEY,
@@ -121,7 +161,11 @@ CREATE TABLE IF NOT EXISTS state (
 
 
 # tables with rows per course, replaced together on each sync of the course
-COURSE_TABLES = ("tasks", "modules", "module_items", "pages", "files", "announcements")
+COURSE_TABLES = ("tasks", "modules", "module_items", "pages", "files", "announcements", "submissions", "links")
+
+# columns added after the first version: (table, column, type), added to older cache files on start
+_NEWER_COLUMNS = (("course_sync", "sync_version", "INTEGER"), ("course_sync", "notes", "TEXT"),
+                  ("pages", "body", "TEXT"), ("pages", "fetched_at", "REAL"))
 
 
 class Cache:
@@ -131,10 +175,10 @@ class Cache:
         with self.connect() as db:
             db.executescript(SCHEMA)
             # cache files made by an older version of the app: add the newer columns
-            have = {r["name"] for r in db.execute("PRAGMA table_info(course_sync)")}
-            for col, kind in (("sync_version", "INTEGER"), ("notes", "TEXT")):
+            for table, col, kind in _NEWER_COLUMNS:
+                have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
                 if col not in have:
-                    db.execute(f"ALTER TABLE course_sync ADD COLUMN {col} {kind}")
+                    db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
 
     @contextlib.contextmanager
     def connect(self):
@@ -256,6 +300,11 @@ class Cache:
             it["locked"] = bool(it["locked"])
             if it["module_id"] in by_module:
                 by_module[it["module_id"]]["items"].append(it)
+        downloads = self.downloads()
+        for f in files:
+            dl = downloads.get(f["id"])
+            f["downloaded"] = bool(dl)
+            f["updated"] = bool(dl and is_updated(f, dl))
         for row in pages + files:
             row["locked"] = bool(row["locked"])
         for p in pages:
@@ -275,3 +324,133 @@ class Cache:
         args.append(limit)
         with self.connect() as db:
             return [dict(r) for r in db.execute(query, args).fetchall()]
+
+    # ---------- single items ----------
+    def page_versions(self, course_id):
+        """{url: {"updated_at", "body", "fetched_at"}} for a course's pages, so sync can skip unchanged text."""
+        with self.connect() as db:
+            rows = db.execute("SELECT url, updated_at, body, fetched_at FROM pages WHERE course_id = ?",
+                              (course_id,)).fetchall()
+        return {r["url"]: dict(r) for r in rows}
+
+    def page(self, course_id, url):
+        with self.connect() as db:
+            row = db.execute("SELECT p.*, c.name AS course_name FROM pages p JOIN courses c ON c.id = p.course_id "
+                             "WHERE p.course_id = ? AND p.url = ?", (course_id, url)).fetchone()
+        return dict(row) if row else None
+
+    def task(self, task_id):
+        """A task with its Canvas JSON (raw) and your submission's JSON (submission_raw)."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT t.*, c.name AS course_name, c.code AS course_code, c.html_url AS course_url, "
+                "  s.raw AS submission_raw "
+                "FROM tasks t JOIN courses c ON c.id = t.course_id "
+                "LEFT JOIN submissions s ON s.assignment_id = t.id WHERE t.id = ?", (task_id,)).fetchone()
+        return dict(row) if row else None
+
+    def find_task(self, kind, item_id):
+        """The task id for an assignment, quiz or discussion id, or None."""
+        column = {"assignment": "id", "quiz": "quiz_id", "discussion": "discussion_id"}[kind]
+        with self.connect() as db:
+            row = db.execute(f"SELECT id FROM tasks WHERE {column} = ?", (item_id,)).fetchone()
+        return row["id"] if row else None
+
+    def module_item(self, item_id):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM module_items WHERE id = ?", (item_id,)).fetchone()
+        return dict(row) if row else None
+
+    def file(self, file_id):
+        """A file's Canvas details, with what you've downloaded of it (downloaded, updated)."""
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT f.*, c.name AS course_name, c.html_url AS course_url FROM files f "
+                "LEFT JOIN courses c ON c.id = f.course_id WHERE f.id = ?", (file_id,)).fetchone()
+            dl = db.execute("SELECT * FROM downloads WHERE file_id = ?", (file_id,)).fetchone()
+        if not row and not dl:
+            return None
+        out = dict(row) if row else {"id": file_id, "name": dl["name"], "course_id": dl["course_id"]}
+        out["download"] = dict(dl) if dl else None
+        out["updated"] = bool(row and dl and is_updated(dict(row), dict(dl)))
+        return out
+
+    # ---------- downloads and pictures ----------
+    def downloads(self):
+        with self.connect() as db:
+            return {r["file_id"]: dict(r) for r in db.execute("SELECT * FROM downloads").fetchall()}
+
+    def save_download(self, row):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO downloads (file_id, course_id, name, path, size, updated_at, "
+                       "modified_at, fetched_at, old_copies) VALUES (:file_id, :course_id, :name, :path, :size, "
+                       ":updated_at, :modified_at, :fetched_at, :old_copies)", row)
+
+    def updated_files(self):
+        """Files you downloaded that Canvas now has a newer version of."""
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT f.*, d.size AS d_size, d.updated_at AS d_updated_at, d.modified_at AS d_modified_at, "
+                "  c.name AS course_name, c.code AS course_code "
+                "FROM downloads d JOIN files f ON f.id = d.file_id JOIN courses c ON c.id = f.course_id").fetchall()
+        out = []
+        for r in rows:
+            r = dict(r)
+            dl = {"size": r.pop("d_size"), "updated_at": r.pop("d_updated_at"), "modified_at": r.pop("d_modified_at")}
+            if is_updated(r, dl):
+                r["locked"] = bool(r["locked"])
+                out.append(r)
+        return out
+
+    def image(self, file_id):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM images WHERE file_id = ?", (file_id,)).fetchone()
+        return dict(row) if row else None
+
+    def save_image(self, file_id, path, content_type):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO images (file_id, path, content_type, fetched_at) VALUES (?, ?, ?, ?)",
+                       (file_id, path, content_type, time.time()))
+
+    # ---------- hidden tasks and courses ----------
+    def hidden(self):
+        with self.connect() as db:
+            rows = db.execute("SELECT kind, id FROM hidden").fetchall()
+        return {"tasks": sorted(r["id"] for r in rows if r["kind"] == "task"),
+                "courses": sorted(r["id"] for r in rows if r["kind"] == "course")}
+
+    def set_hidden(self, kind, item_id, hide):
+        with self.connect() as db:
+            if hide:
+                db.execute("INSERT OR IGNORE INTO hidden (kind, id) VALUES (?, ?)", (kind, item_id))
+            else:
+                db.execute("DELETE FROM hidden WHERE kind = ? AND id = ?", (kind, item_id))
+
+    # ---------- for the "material for this task" rules ----------
+    def course_graph(self, course_id):
+        """Everything relevance.py needs about one course: files, pages, modules with items, and links."""
+        with self.connect() as db:
+            q = lambda sql: [dict(r) for r in db.execute(sql, (course_id,)).fetchall()]  # noqa: E731
+            return {
+                "files": q("SELECT id, name, folder, size, content_type, created_at, updated_at, modified_at, locked "
+                           "FROM files WHERE course_id = ?"),
+                "pages": q("SELECT url, title, updated_at, locked FROM pages WHERE course_id = ?"),
+                "modules": q("SELECT id, name, position, unlock_at FROM modules WHERE course_id = ? "
+                             "ORDER BY position IS NULL, position, id"),
+                "items": q("SELECT id, module_id, position, indent, title, type, content_id, page_url, due_at "
+                           "FROM module_items WHERE course_id = ? ORDER BY module_id, position IS NULL, position, id"),
+                "links": q("SELECT from_type, from_id, to_type, to_id, as_image FROM links WHERE course_id = ?"),
+                "tasks": q("SELECT id, name, due_at, quiz_id, discussion_id FROM tasks WHERE course_id = ?"),
+            }
+
+
+def is_updated(f, dl):
+    """Whether Canvas has a newer version of a downloaded file: its content date or size changed. (Its other
+    date also changes when a file is only renamed or moved, so it's used only when there's no content date.)"""
+    if f.get("size") is None:  # Canvas no longer shows the file: nothing to compare
+        return False
+    if f.get("size") != dl.get("size"):
+        return True
+    if f.get("modified_at") and dl.get("modified_at"):
+        return f["modified_at"] != dl["modified_at"]
+    return bool(f.get("updated_at") and dl.get("updated_at") and f["updated_at"] != dl["updated_at"])

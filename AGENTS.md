@@ -74,11 +74,13 @@ Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas 
   Canvas alone never calls an old course finished, so `sync.is_finished` also goes by dates.
 - Most courses hide the **Files area** (`courses/:id/files` gives 403) and the **Pages list** (404). The
   material is in **modules**. `folders` and single files (`courses/:id/files/:file_id`) still work, but
-  `folders/:id/files` doesn't. So the sync fetches each module-linked file on its own. That's most of the
-  sync time (about 37 s for 9 current courses).
+  `folders/:id/files` doesn't. So the sync fetches each module-linked file on its own (4 at a time).
+- Single pages (`courses/:id/pages/:url`) work even when the Pages list is hidden.
+- The course list has no `html_url`; the app builds `<base>/courses/<id>`.
+- Pictures in pages are often SVG, and their links carry a `verifier` (stripped by the app).
 - Module items include only the file's name, not its size or dates.
-- External-tool tasks (Möbius) never get a submission state in Canvas, so they stay "to do" after their
-  due date, even when they're locked.
+- External-tool tasks (Möbius) never get a submission state in Canvas. When they're locked and past due
+  the app calls them "closed".
 - Other endpoints that worked in the old `previous-work` project and may be useful later:
   `users/self/missing_submissions`, `planner/items`, `announcements?context_codes[]=course_N` (across
   courses), `users/self/activity_stream/summary`.
@@ -88,30 +90,39 @@ Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas 
 _Last updated: 2026-12-18_
 
 **Done**
-- GOAL.md written with the user.
-- canvas-app:
-  - syncs courses, tasks (with your status and grade), modules with items, pages, file details and
-    announcements, in one transaction per course. Parts closed to students are noted on the course page;
-    files and pages linked from modules are listed instead;
-  - finished courses are worked out from dates too (see above), fetched once, and fetched again once when
-    `sync.SYNC_VERSION` goes up;
-  - **Upcoming** view with recent announcements; course page with tabs Tasks / Modules / Pages / Files /
-    Announcements; Sync button with status;
-  - 23 offline tests pass on Python 3.12 and 3.9;
-  - checked against real Canvas and in the browser (2026-12-18). That check found and fixed a bug where
-    lists showed as "[object HTMLElement]".
+- GOAL.md written with the user. PLAN.md (tiers 1–5) written.
+- **Tier 1 of PLAN.md, all steps (2026-12-18):**
+  - 1.1 `content.py`: allowlist cleaner for Canvas HTML and link parser. The page shows cleaned HTML in
+    sandboxed `srcdoc` frames (no scripts), under a strict page security policy. Canvas pictures go through
+    `/files/<id>/image` (cached in `data/images/`, SVG allowed, served with `sandbox`).
+  - 1.2 Task page `#/task/<id>`: description, rubric with your scores, your hand-in, grade and teacher
+    comments (one `students/submissions` request per course).
+  - 1.3 Page text synced (only when new or changed; module-only pages are refreshed after 12 h) and a page
+    view `#/course/<id>/page/<url>`. Links from tasks, pages and announcements go in the `links` table.
+    Items inside a course are fetched 4 at a time: a normal sync is about 22 s.
+  - 1.4 `relevance.py`: rule-based "material for this task" with reasons, tuned on real courses.
+    `eval_relevance.py` measures it against the user's own answers (`data/relevance_labels.json`).
+  - 1.5 / 1.6 `files.py`: download on request into `data/files/`, shown in the app (PDF, pictures, text),
+    "Show in folder". Updated files are marked; fetching the new version keeps the old copy, renamed.
+  - 1.7 Locked, past-due external-tool tasks show as "closed". Tasks and courses can be hidden (only in
+    the app).
+  - 45 offline tests pass on Python 3.12 and 3.9. Checked against real Canvas and in the browser.
 - Git repository set up (branch `main`, no remote yet).
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
-  user's OK. Nothing was worth copying (the useful endpoints are listed above). Its code is on GitHub
-  (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
+  user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
 
 **Decisions made by the agent (check with the user if in doubt)**
 - A course counts as finished when its term started more than 365 days ago (`sync.FINISHED_AFTER`).
-- Announcement HTML is stored but not sent to the page; the page shows a plain-text excerpt. Showing HTML
-  safely comes with the task detail page.
-- File download URLs are not stored (they carry a `verifier`); file names link to the file in Canvas until
-  downloads exist.
+- PLAN.md decision 1 isn't made yet, so the safer default is used: fetching a new version of a file
+  **keeps** the old copy (`<name> (old <date>)`).
+- File download URLs are never stored (they carry a `verifier`); a fresh one is asked for at each download.
+- Pictures inside pages are fetched when a page is shown (into `data/images/`). They don't count as your
+  downloads.
+- "Show in folder" only opens the folder: the app never runs a downloaded file.
+- Requests marked `Sec-Fetch-Site: cross-site` are refused for `/api/` and `/files/`.
 
 **Next**
-Follow [PLAN.md](PLAN.md), tier 1 first, starting with 1.1 (show Canvas content safely). Tick off steps
-here as they're done, and keep PLAN.md's "Decisions the user needs to make" table up to date.
+1. The user fills in `data/relevance_labels.json` (`python eval_relevance.py --draft` made it) so the rules
+   can be measured against real answers, then tune `relevance.py` on the result.
+2. Tier 2 of [PLAN.md](PLAN.md), starting with 2.1 (first start for classmates). Tick off steps here as
+   they're done, and keep PLAN.md's "Decisions the user needs to make" table up to date.

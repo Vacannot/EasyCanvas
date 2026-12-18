@@ -1,18 +1,27 @@
 "use strict";
 // Canvas study app: everything here reads the local cache through the app's own API, so it's instant.
+// Canvas HTML (descriptions, pages, announcements) arrives cleaned by the server and is shown only inside
+// sandboxed frames (contentFrame), never put into this page directly.
 
-const state = { courses: [], tasks: [], announcements: [], material: {}, showDone: false, wasSyncing: false };
+const state = {
+  courses: [], tasks: [], announcements: [], updated: [], hidden: { tasks: [], courses: [] },
+  material: {}, showDone: false, showHidden: false, onlyDownloaded: false, wasSyncing: false,
+};
 
 const TABS = [["tasks", "Tasks"], ["modules", "Modules"], ["pages", "Pages"], ["files", "Files"],
               ["news", "Announcements"]];
 const ITEM_TEXT = { File: "File", Page: "Page", Assignment: "Assignment", Quiz: "Quiz", Discussion: "Discussion",
                     ExternalUrl: "Link", ExternalTool: "External tool" };
-
 const STATUS_TEXT = {
   todo: "to do", missing: "missing", submitted: "handed in", graded: "graded",
-  excused: "excused", offline: "not in Canvas",
+  excused: "excused", offline: "not in Canvas", closed: "closed",
 };
 const KIND_TEXT = { assignment: "Assignment", quiz: "Quiz", discussion: "Discussion", external: "External tool" };
+const HAND_IN_TEXT = {
+  online_upload: "file upload", online_text_entry: "text", online_url: "website address", media_recording: "recording",
+  online_quiz: "quiz", discussion_topic: "discussion post", external_tool: "external tool", on_paper: "on paper",
+  none: "not handed in through Canvas", student_annotation: "annotation",
+};
 const OPEN = new Set(["todo", "missing"]);
 
 // ---------- small helpers ----------
@@ -42,10 +51,14 @@ async function api(path, options = {}) {
   return body;
 }
 
+function post(path, body) {
+  return api(path, { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" },
+                     body: JSON.stringify(body || {}) });
+}
+
 function fmtDate(iso) {
   if (!iso) return "";
-  const d = new Date(iso);
-  return d.toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 function relative(iso) {
@@ -69,36 +82,104 @@ function fmtSize(bytes) {
 }
 
 function outLink(url, text) {
-  return url ? el("a", { href: url, target: "_blank", rel: "noopener" }, text) : text;
+  return url ? el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, text) : text;
 }
 
 function num(x) { return Number.isInteger(x) ? String(x) : String(Math.round(x * 100) / 100); }
 
-// tasks of courses that aren't finished
+function main() { return document.getElementById("main"); }
+
+function pageUrl(courseId, url) { return `#/course/${courseId}/page/${encodeURIComponent(url)}`; }
+
+const hiddenTask = (id) => state.hidden.tasks.includes(id);
+const hiddenCourse = (id) => state.hidden.courses.includes(id);
+
+// tasks of courses that aren't finished or hidden, without hidden tasks (unless asked)
 function currentTasks() {
-  const finishedIds = new Set(state.courses.filter((c) => c.finished).map((c) => c.id));
-  return state.tasks.filter((t) => !finishedIds.has(t.course_id));
+  const skip = new Set(state.courses.filter((c) => c.finished || hiddenCourse(c.id)).map((c) => c.id));
+  return state.tasks.filter((t) => !skip.has(t.course_id) && (state.showHidden || !hiddenTask(t.id)));
 }
 
-// ---------- rendering ----------
+// the task a module item (assignment, quiz, discussion) belongs to
+function taskFor(item) {
+  if (item.type === "Assignment") return state.tasks.find((t) => t.id === item.content_id);
+  if (item.type === "Quiz") return state.tasks.find((t) => t.quiz_id === item.content_id);
+  if (item.type === "Discussion") return state.tasks.find((t) => t.discussion_id === item.content_id);
+  return null;
+}
+
+// Cleaned Canvas HTML in a sandboxed frame: no scripts can run in it (and the page's security policy also
+// forbids them). It shares this page's origin only so this page can size it to its content.
+function contentFrame(html, empty) {
+  if (!html || !html.trim()) return el("p", { class: "empty" }, empty || "Nothing here.");
+  const frame = el("iframe", {
+    class: "content", title: "Canvas content",
+    sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation",
+  });
+  frame.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="/content.css"></head><body>${html}</body></html>`;
+  frame.addEventListener("load", () => {
+    const doc = frame.contentDocument;
+    if (!doc) return;
+    const fit = () => { frame.style.height = `${doc.documentElement.scrollHeight + 4}px`; };
+    fit();
+    new ResizeObserver(fit).observe(doc.body);
+  });
+  return frame;
+}
+
+function button(label, onclick, cls) {
+  return el("button", { type: "button", class: cls || null, onclick }, label);
+}
+
+// a button that shows "working" while its promise runs, and an error next to it if it fails
+function action(label, run, cls) {
+  const msg = el("span", { class: "error action-msg" });
+  const b = button(label, async () => {
+    b.disabled = true;
+    msg.textContent = "";
+    const old = b.textContent;
+    b.textContent = "Working…";
+    try {
+      await run();
+    } catch (e) {
+      msg.textContent = e.message;
+    } finally {
+      b.disabled = false;
+      b.textContent = old;
+    }
+  }, cls);
+  return el("span", { class: "action" }, b, msg);
+}
+
+async function setHidden(kind, id, hide) {
+  state.hidden = await post("/api/hide", { kind, id, hidden: hide });
+  route();
+}
+
+// ---------- sidebar ----------
 function renderCourses(activeId) {
   const nav = document.getElementById("courses");
   const link = (c) => el("a", { href: `#/course/${c.id}`, class: c.id === activeId ? "active" : null,
                                 title: c.error ? `Last sync failed: ${c.error}` : c.name },
     el("span", {}, c.name, c.error ? el("span", { class: "error" }, " ⚠") : null),
     el("span", { class: "count" }, c.open_count || ""));
-  const current = state.courses.filter((c) => !c.finished);
-  const finished = state.courses.filter((c) => c.finished);
+  const current = state.courses.filter((c) => !c.finished && !hiddenCourse(c.id));
+  const finished = state.courses.filter((c) => c.finished && !hiddenCourse(c.id));
+  const hidden = state.courses.filter((c) => hiddenCourse(c.id));
+  const fold = (title, list) => list.length
+    ? el("details", { open: list.some((c) => c.id === activeId) }, el("summary", {}, el("h2", {}, `${title} (${list.length})`)), list.map(link))
+    : null;
   fill(nav,
     el("a", { href: "#/", class: activeId === null ? "active" : null }, el("span", {}, "Upcoming"),
        el("span", { class: "count" }, currentTasks().filter((t) => OPEN.has(t.status)).length || "")),
     el("h2", {}, "Courses"),
     current.length ? current.map(link) : el("p", { class: "empty" }, "No courses yet."),
-    finished.length ? el("details", {}, el("summary", {}, el("h2", {}, `Finished (${finished.length})`)),
-                         finished.map(link)) : null,
+    fold("Finished", finished),
+    fold("Hidden", hidden),
   );
 }
 
+// ---------- tasks ----------
 function taskCard(t, withCourse) {
   const overdue = OPEN.has(t.status) && t.due_at && new Date(t.due_at) < Date.now();
   let result = null;
@@ -107,16 +188,17 @@ function taskCard(t, withCourse) {
   } else if (t.points) {
     result = `${num(t.points)} pts`;
   }
-  return el("div", { class: "task" },
+  return el("div", { class: `task${hiddenTask(t.id) ? " is-hidden" : ""}` },
     el("div", {},
-      el("div", { class: "name" }, t.html_url ? el("a", { href: t.html_url, target: "_blank", rel: "noopener" }, t.name) : t.name),
+      el("div", { class: "name" }, el("a", { href: `#/task/${t.id}` }, t.name)),
       el("div", { class: "meta" },
         el("span", {}, KIND_TEXT[t.kind] || t.kind),
         withCourse ? el("span", {}, t.course_code || t.course_name) : null,
         t.due_at ? el("span", { class: overdue ? "overdue" : null, title: t.due_at },
                       `due ${fmtDate(t.due_at)} (${relative(t.due_at)})`) : el("span", {}, "no due date"),
         t.locked ? el("span", {}, "locked") : null,
-        t.late ? el("span", { class: "overdue" }, "late") : null)),
+        t.late ? el("span", { class: "overdue" }, "late") : null,
+        hiddenTask(t.id) ? el("span", {}, "hidden") : null)),
     el("div", { class: "right" },
       el("span", { class: `badge s-${t.status}` }, STATUS_TEXT[t.status] || t.status),
       result ? el("div", { class: "muted" }, result) : null));
@@ -127,10 +209,20 @@ function group(title, tasks, withCourse) {
   return el("section", {}, el("h2", {}, `${title} (${tasks.length})`), tasks.map((t) => taskCard(t, withCourse)));
 }
 
-function doneToggle() {
+function toggle(label, key) {
   return el("label", {},
-    el("input", { type: "checkbox", checked: state.showDone, onchange: (e) => { state.showDone = e.target.checked; route(); } }),
-    " Show handed in and graded");
+    el("input", { type: "checkbox", checked: state[key], onchange: (e) => { state[key] = e.target.checked; route(); } }),
+    ` ${label}`);
+}
+
+function updatedSection() {
+  const files = state.updated.filter((f) => !hiddenCourse(f.course_id));
+  if (!files.length) return null;
+  return el("section", {}, el("h2", {}, `Updated in Canvas since you downloaded them (${files.length})`),
+    el("ul", { class: "items" }, files.map((f) => el("li", {},
+      el("span", { class: "kind" }, f.course_code || f.course_name),
+      el("a", { href: `#/file/${f.id}` }, f.name),
+      el("span", { class: "badge s-updated" }, "updated")))));
 }
 
 function renderUpcoming() {
@@ -143,60 +235,188 @@ function renderUpcoming() {
   const undated = open.filter((t) => !t.due_at);
   const done = state.showDone ? tasks.filter((t) => !OPEN.has(t.status))
     .sort((a, b) => (b.due_at || "").localeCompare(a.due_at || "")) : [];
+  const anns = state.announcements.filter((a) => !hiddenCourse(a.course_id));
   const sections = [
+    updatedSection(),
     group("Overdue or missing", overdue, true),
     group("Next 7 days", thisWeek, true),
     group("Later", later, true),
     group("No due date", undated, true),
     group("Done", done, true),
-    state.announcements.length ? el("section", {}, el("h2", {}, "Announcements, last 14 days"),
-                                   state.announcements.map((a) => announcementCard(a, true))) : null,
+    anns.length ? el("section", {}, el("h2", {}, "Announcements, last 14 days"),
+                     anns.map((a) => announcementCard(a, true))) : null,
   ].filter(Boolean);
-  fill(document.getElementById("main"),
+  const hiddenCount = state.hidden.tasks.length;
+  fill(main(),
     el("h1", {}, "Upcoming"),
-    el("div", { class: "toolbar" }, doneToggle()),
+    el("div", { class: "toolbar" }, toggle("Show handed in and graded", "showDone"),
+       hiddenCount ? toggle(`Show hidden tasks (${hiddenCount})`, "showHidden") : null),
     sections.length ? sections : el("p", { class: "empty" },
       state.courses.length ? "Nothing to do right now." : "No data yet: wait for the first sync to finish."));
 }
 
+function rubricTable(rubric, assessment) {
+  if (!rubric.length) return null;
+  return el("section", {}, el("h2", {}, "Rubric"),
+    el("table", { class: "rubric" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Criterion"), el("th", {}, "Ratings"), el("th", { class: "num" }, "Points"))),
+      el("tbody", {}, rubric.map((c) => {
+        const mine = assessment[c.id] || {};
+        return el("tr", {},
+          el("td", {}, el("div", { class: "name" }, c.description), c.long_description ? el("div", { class: "muted" }, c.long_description) : null,
+             mine.comments ? el("div", { class: "comment" }, `Comment: ${mine.comments}`) : null),
+          el("td", {}, el("div", { class: "ratings" }, c.ratings.map((r) => el("div", { class: `rating${mine.rating_id && mine.rating_id === r.id ? " chosen" : ""}`, title: r.long_description || "" },
+            el("span", {}, r.description), el("span", { class: "muted" }, ` ${num(r.points ?? 0)}`))))),
+          el("td", { class: "num" }, mine.points !== undefined && mine.points !== null ? `${num(mine.points)} / ${num(c.points ?? 0)}` : num(c.points ?? 0)));
+      }))));
+}
+
+function yourWork(t) {
+  const s = t.submission;
+  const result = t.status === "graded" ? (s.score !== null && t.points ? `${num(s.score)} / ${num(t.points)}` : s.grade) : null;
+  const facts = [
+    el("span", { class: `badge s-${t.status}` }, STATUS_TEXT[t.status] || t.status),
+    s.submitted_at ? el("span", {}, `handed in ${fmtDate(s.submitted_at)}`) : null,
+    s.attempt > 1 ? el("span", {}, `attempt ${s.attempt}`) : null,
+    s.late ? el("span", { class: "overdue" }, "late") : null,
+    result ? el("span", { class: "result" }, `Result: ${result}`) : null,
+  ];
+  return el("section", {}, el("h2", {}, "Your work"),
+    el("div", { class: "facts" }, facts),
+    s.files.length ? el("ul", { class: "plain" }, s.files.map((f) => el("li", {}, `📎 ${f.name}`, f.size ? el("span", { class: "muted" }, ` · ${fmtSize(f.size)}`) : null))) : null,
+    s.url ? el("p", {}, "Website: ", outLink(s.url, s.url)) : null,
+    s.body ? contentFrame(s.body) : null,
+    s.canvas_url && (s.files.length || s.comments.length) ? el("p", {}, outLink(s.canvas_url, "Open your submission in Canvas")) : null,
+    s.comments.length ? el("div", { class: "comments" }, el("h3", {}, "Comments"), s.comments.map((c) => el("div", { class: "comment-card" },
+      el("div", { class: "meta" }, el("b", {}, c.author || ""), ` · ${fmtDate(c.created_at)}`),
+      el("div", { class: "comment-text" }, c.comment),
+      c.files.length ? el("div", { class: "muted" }, c.files.map((n) => `📎 ${n}`).join("  ")) : null))) : null);
+}
+
+function materialRow(c, courseId) {
+  const href = c.type === "file" ? `#/file/${c.id}` : pageUrl(courseId, c.url);
+  return el("li", {},
+    el("div", {}, el("span", { class: "kind" }, c.type === "file" ? "File" : "Page"),
+      el("a", { href }, c.name),
+      c.locked ? el("span", { class: "muted" }, " · locked") : null,
+      c.downloaded ? el("span", { class: "muted" }, " · downloaded") : null),
+    el("div", { class: "why" }, c.reasons.join(" · ")));
+}
+
+function materialPanel(t) {
+  const m = t.material;
+  return el("aside", { class: "material" },
+    el("h2", {}, "Material for this task"),
+    m.main.length ? el("ul", { class: "items" }, m.main.map((c) => materialRow(c, t.course_id)))
+                  : el("p", { class: "empty" }, "Nothing found that clearly belongs to this task."),
+    m.maybe.length ? el("details", {}, el("summary", {}, `Maybe related (${m.maybe.length})`),
+                        el("ul", { class: "items" }, m.maybe.map((c) => materialRow(c, t.course_id)))) : null);
+}
+
+async function renderTask(id) {
+  fill(main(), el("p", { class: "muted" }, "Loading…"));
+  let t;
+  try {
+    t = await api(`/api/task?id=${id}`);
+  } catch (e) {
+    fill(main(), el("p", { class: "error" }, e.message));
+    return;
+  }
+  if (location.hash !== `#/task/${id}`) return;
+  renderCourses(t.course_id);
+  const overdue = OPEN.has(t.status) && t.due_at && new Date(t.due_at) < Date.now();
+  const handIn = t.hand_in.map((h) => HAND_IN_TEXT[h] || h.replace(/_/g, " ")).join(", ");
+  fill(main(),
+    el("div", { class: "crumbs" }, el("a", { href: `#/course/${t.course_id}` }, t.course_name)),
+    el("h1", {}, t.name),
+    el("div", { class: "facts" },
+      el("span", {}, KIND_TEXT[t.kind] || t.kind),
+      t.due_at ? el("span", { class: overdue ? "overdue" : null }, `Due ${fmtDate(t.due_at)} (${relative(t.due_at)})`) : el("span", {}, "No due date"),
+      t.points ? el("span", {}, `${num(t.points)} points`) : null,
+      handIn ? el("span", {}, `Hand in: ${handIn}`) : null,
+      t.allowed_attempts && t.allowed_attempts > 0 ? el("span", {}, `${t.allowed_attempts} attempt${t.allowed_attempts > 1 ? "s" : ""}`) : null,
+      t.unlock_at && new Date(t.unlock_at) > Date.now() ? el("span", {}, `Opens ${fmtDate(t.unlock_at)}`) : null,
+      t.lock_at ? el("span", {}, `Closes ${fmtDate(t.lock_at)}`) : null),
+    t.locked && t.lock_explanation ? el("p", { class: "note" }, t.lock_explanation) : null,
+    el("div", { class: "toolbar" },
+      outLink(t.html_url, "Open in Canvas"),
+      button(t.hidden ? "Show this task again" : "Hide this task", () => setHidden("task", t.id, !t.hidden))),
+    el("div", { class: "task-layout" },
+      el("div", { class: "task-main" },
+        el("section", {}, el("h2", {}, "Description"), contentFrame(t.description, "This task has no description.")),
+        rubricTable(t.rubric, t.submission.rubric),
+        yourWork(t)),
+      materialPanel(t)));
+}
+
+// ---------- course ----------
 function announcementCard(a, withCourse) {
-  return el("div", { class: "task" },
+  const full = el("div", { class: "full" });
+  let open = false;
+  const toggleFull = async (e) => {
+    open = !open;
+    e.target.textContent = open ? "Show less" : "Read all";
+    if (!open) { full.replaceChildren(); return; }
+    try {
+      const body = await api(`/api/announcement?id=${a.id}`);
+      if (open) full.replaceChildren(contentFrame(body.html));
+    } catch (err) {
+      full.replaceChildren(el("p", { class: "error" }, err.message));
+    }
+  };
+  return el("div", { class: "task announcement" },
     el("div", {},
-      el("div", { class: "name" }, outLink(a.html_url, a.title)),
+      el("div", { class: "name" }, a.title),
       el("div", { class: "meta" },
         withCourse ? el("span", {}, a.course_code || a.course_name) : null,
         el("span", { title: a.posted_at || "" }, a.posted_at ? `${fmtDate(a.posted_at)} (${relative(a.posted_at)})` : ""),
-        a.author ? el("span", {}, a.author) : null),
-      a.excerpt ? el("div", { class: "excerpt" }, a.excerpt) : null));
+        a.author ? el("span", {}, a.author) : null,
+        el("a", { href: "#", onclick: (e) => { e.preventDefault(); toggleFull(e); } }, "Read all"),
+        outLink(a.html_url, "Canvas")),
+      a.excerpt ? el("div", { class: "excerpt" }, a.excerpt) : null,
+      full));
 }
 
 function renderTasksTab(tasks) {
-  const open = tasks.filter((t) => OPEN.has(t.status));
-  const done = tasks.filter((t) => !OPEN.has(t.status));
+  const visible = tasks.filter((t) => state.showHidden || !hiddenTask(t.id));
+  const open = visible.filter((t) => OPEN.has(t.status));
+  const done = visible.filter((t) => !OPEN.has(t.status));
   return [group("To do", open, false),
           group("Handed in, graded or not in Canvas", done, false),
           tasks.length ? null : el("p", { class: "empty" }, "No graded tasks in this course.")];
 }
 
-function renderModulesTab(m) {
+function itemLink(it, courseId) {
+  if (it.type === "File" && it.content_id) return el("a", { href: `#/file/${it.content_id}` }, it.title);
+  if (it.type === "Page" && it.page_url) return el("a", { href: pageUrl(courseId, it.page_url) }, it.title);
+  const task = taskFor(it);
+  if (task) return el("a", { href: `#/task/${task.id}` }, it.title);
+  return outLink(it.type === "ExternalUrl" ? it.external_url : it.html_url, it.title);
+}
+
+function renderModulesTab(m, course) {
   if (!m.modules.length) return el("p", { class: "empty" }, "No modules in this course.");
+  const files = new Map(m.files.map((f) => [f.id, f]));
   return m.modules.map((mod) => el("section", { class: "module" },
     el("h2", {}, mod.name, mod.unlock_at && new Date(mod.unlock_at) > Date.now()
       ? el("span", { class: "muted" }, ` · opens ${fmtDay(mod.unlock_at)}`) : null),
-    mod.items.length ? el("ul", { class: "items" }, mod.items.map((it) => it.type === "SubHeader"
-      ? el("li", { class: "subheader", style: `padding-left:${0.9 + it.indent * 1.2}rem` }, it.title)
-      : el("li", { style: `padding-left:${0.9 + it.indent * 1.2}rem` },
-          el("span", { class: "kind" }, ITEM_TEXT[it.type] || it.type),
-          outLink(it.type === "ExternalUrl" ? it.external_url : it.html_url, it.title),
-          it.due_at ? el("span", { class: "muted" }, ` · due ${fmtDate(it.due_at)}`) : null,
-          it.locked ? el("span", { class: "muted" }, " · locked") : null)))
-      : el("p", { class: "empty" }, "Empty module.")));
+    mod.items.length ? el("ul", { class: "items" }, mod.items.map((it) => {
+      const f = it.type === "File" ? files.get(it.content_id) : null;
+      return it.type === "SubHeader"
+        ? el("li", { class: "subheader", style: `padding-left:${0.9 + it.indent * 1.2}rem` }, it.title)
+        : el("li", { style: `padding-left:${0.9 + it.indent * 1.2}rem` },
+            el("span", { class: "kind" }, ITEM_TEXT[it.type] || it.type),
+            itemLink(it, course.id),
+            it.due_at ? el("span", { class: "muted" }, ` · due ${fmtDate(it.due_at)}`) : null,
+            it.locked ? el("span", { class: "muted" }, " · locked") : null,
+            f && f.updated ? el("span", { class: "badge s-updated" }, "updated") : f && f.downloaded ? el("span", { class: "muted" }, " · downloaded") : null);
+    })) : el("p", { class: "empty" }, "Empty module.")));
 }
 
-function renderPagesTab(m) {
+function renderPagesTab(m, course) {
   if (!m.pages.length) return el("p", { class: "empty" }, "No pages in this course.");
   return el("ul", { class: "items" }, m.pages.map((p) => el("li", {},
-    outLink(p.html_url, p.title),
+    el("a", { href: pageUrl(course.id, p.url) }, p.title),
     p.front_page ? el("span", { class: "muted" }, " · front page") : null,
     p.updated_at ? el("span", { class: "muted" }, ` · updated ${fmtDay(p.updated_at)}`) : null,
     p.locked ? el("span", { class: "muted" }, " · locked") : null)));
@@ -204,19 +424,27 @@ function renderPagesTab(m) {
 
 function renderFilesTab(m, course) {
   if (!m.files.length) return el("p", { class: "empty" }, "No files in this course.");
+  const onlyDownloaded = state.onlyDownloaded;
+  const files = onlyDownloaded ? m.files.filter((f) => f.downloaded) : m.files;
   const byFolder = new Map();
-  for (const f of m.files) {
+  for (const f of files) {
     const key = f.folder || "";
     if (!byFolder.has(key)) byFolder.set(key, []);
     byFolder.get(key).push(f);
   }
-  return [...byFolder].map(([folder, files]) => el("section", {},
-    el("h2", {}, folder || "Top folder", el("span", { class: "muted" }, ` (${files.length})`)),
-    el("table", { class: "files" }, el("tbody", {}, files.map((f) => el("tr", { class: f.locked ? "muted" : null },
-      el("td", {}, f.locked || !course.html_url ? f.name : outLink(`${course.html_url}/files/${f.id}`, f.name),
-         f.locked ? " (locked)" : ""),
-      el("td", { class: "num" }, fmtSize(f.size)),
-      el("td", { class: "num", title: f.updated_at || "" }, fmtDay(f.modified_at || f.updated_at))))))));
+  const count = m.files.filter((f) => f.downloaded).length;
+  return [
+    el("div", { class: "toolbar" }, toggle(`Only downloaded (${count})`, "onlyDownloaded")),
+    files.length ? null : el("p", { class: "empty" }, "No downloaded files in this course yet."),
+    [...byFolder].map(([folder, list]) => el("section", {},
+      el("h2", {}, folder || "Top folder", el("span", { class: "muted" }, ` (${list.length})`)),
+      el("table", { class: "files" }, el("tbody", {}, list.map((f) => el("tr", { class: f.locked ? "muted" : null },
+        el("td", {}, el("a", { href: `#/file/${f.id}` }, f.name), f.locked ? " (locked)" : "",
+           f.updated ? el("span", { class: "badge s-updated" }, "updated") : null),
+        el("td", { class: "num" }, f.downloaded ? "downloaded" : ""),
+        el("td", { class: "num" }, fmtSize(f.size)),
+        el("td", { class: "num", title: f.updated_at || "" }, fmtDay(f.modified_at || f.updated_at)))))))),
+  ];
 }
 
 function renderNewsTab(m) {
@@ -224,67 +452,172 @@ function renderNewsTab(m) {
   return m.announcements.map((a) => announcementCard(a, false));
 }
 
+async function courseMaterial(id) {
+  if (!state.material[id]) state.material[id] = await api(`/api/material?course_id=${id}`);
+  return state.material[id];
+}
+
 async function renderCourse(id, tab) {
-  const main = document.getElementById("main");
   const course = state.courses.find((c) => c.id === id);
   if (!course) {
-    fill(main, el("p", { class: "empty" }, "Course not found."));
+    fill(main(), el("p", { class: "empty" }, "Course not found."));
     return;
   }
+  const hidden = hiddenCourse(id);
   const head = [
     el("h1", {}, course.name),
     el("div", { class: "toolbar muted" },
       course.term ? el("span", {}, course.term) : null,
       outLink(course.html_url, "Open in Canvas"),
+      button(hidden ? "Show this course again" : "Hide this course", () => setHidden("course", id, !hidden)),
       course.error ? el("span", { class: "error" }, `Last sync failed: ${course.error}`) : null),
     el("div", { class: "tabs" }, TABS.map(([key, label]) =>
       el("a", { href: `#/course/${id}/${key}`, class: key === tab ? "active" : null }, label))),
   ];
   if (tab === "tasks") {
-    fill(main, head, renderTasksTab(state.tasks.filter((t) => t.course_id === id)));
+    fill(main(), head, renderTasksTab(state.tasks.filter((t) => t.course_id === id)));
     return;
   }
-  if (!state.material[id]) {
-    fill(main, head, el("p", { class: "muted" }, "Loading…"));
-    try {
-      state.material[id] = await api(`/api/material?course_id=${id}`);
-    } catch (e) {
-      fill(main, head, el("p", { class: "error" }, `Could not load: ${e.message}`));
-      return;
-    }
-    if (location.hash !== `#/course/${id}/${tab}`) return; // the user moved on meanwhile
+  const want = location.hash;
+  if (!state.material[id]) fill(main(), head, el("p", { class: "muted" }, "Loading…"));
+  let m;
+  try {
+    m = await courseMaterial(id);
+  } catch (e) {
+    fill(main(), head, el("p", { class: "error" }, `Could not load: ${e.message}`));
+    return;
   }
-  const m = state.material[id];
+  if (location.hash !== want) return; // the user moved on meanwhile
   const notes = (course.notes || []).filter((n) => (tab === "files" && n.includes("Files")) ||
                                                    (tab === "pages" && n.includes("Pages")));
   const body = { modules: renderModulesTab, pages: renderPagesTab, files: renderFilesTab, news: renderNewsTab }[tab](m, course);
-  fill(main, head, notes.map((n) => el("p", { class: "note" }, n)), body);
+  fill(main(), head, notes.map((n) => el("p", { class: "note" }, n)), body);
 }
 
+async function renderPage(courseId, url) {
+  fill(main(), el("p", { class: "muted" }, "Loading…"));
+  let p;
+  try {
+    p = await api(`/api/page?course_id=${courseId}&url=${encodeURIComponent(url)}`);
+  } catch (e) {
+    fill(main(), el("p", { class: "error" }, e.message));
+    return;
+  }
+  fill(main(),
+    el("div", { class: "crumbs" }, el("a", { href: `#/course/${courseId}/pages` }, p.course_name)),
+    el("h1", {}, p.title),
+    el("div", { class: "toolbar muted" },
+      p.updated_at ? el("span", {}, `Updated ${fmtDay(p.updated_at)}`) : null,
+      outLink(p.html_url, "Open in Canvas")),
+    p.locked ? el("p", { class: "note" }, "This page is locked in Canvas.") : null,
+    p.fetched ? contentFrame(p.html, "This page is empty.") : el("p", { class: "empty" }, "This page's text isn't synced yet. Press Sync."));
+}
+
+// ---------- files ----------
+async function renderFile(id) {
+  fill(main(), el("p", { class: "muted" }, "Loading…"));
+  let f;
+  try {
+    f = await api(`/api/file?id=${id}`);
+  } catch (e) {
+    fill(main(), el("p", { class: "error" }, e.message));
+    return;
+  }
+  if (location.hash !== `#/file/${id}`) return;
+  if (f.course_id) renderCourses(f.course_id);
+  const dl = f.download;
+  const fetchIt = async () => {
+    await post("/api/download", { file_id: id });
+    delete state.material[f.course_id];
+    state.updated = (await api("/api/updated")).files;
+    renderFile(id);
+  };
+  let actions;
+  if (f.locked && !dl) {
+    actions = [el("span", { class: "muted" }, "Locked in Canvas: it can't be downloaded yet.")];
+  } else if (!dl || !dl.present) {
+    actions = [action(dl ? "Download again" : "Download", fetchIt, "primary")];
+  } else if (f.updated) {
+    actions = [action("Get the new version", fetchIt, "primary"),
+               el("span", { class: "muted" }, "Your copy stays: it's kept next to the new one.")];
+  } else {
+    actions = [];
+  }
+  if (dl && dl.present) {
+    actions.push(action("Show in folder", () => post("/api/reveal", { file_id: id })));
+    actions.push(el("a", { href: `/files/${id}/view`, download: f.name }, "Save a copy"));
+  }
+  if (f.canvas_url) actions.push(outLink(f.canvas_url, "Open in Canvas"));
+  fill(main(),
+    f.course_name ? el("div", { class: "crumbs" }, el("a", { href: `#/course/${f.course_id}/files` }, f.course_name),
+                       f.folder ? ` / ${f.folder}` : "") : null,
+    el("h1", {}, f.name, f.updated ? el("span", { class: "badge s-updated" }, "updated in Canvas") : null),
+    el("div", { class: "facts" },
+      f.size !== null ? el("span", {}, fmtSize(f.size)) : null,
+      f.modified_at || f.updated_at ? el("span", {}, `Changed ${fmtDay(f.modified_at || f.updated_at)}`) : null,
+      dl ? el("span", {}, `Downloaded ${fmtDay(new Date(dl.fetched_at * 1000).toISOString())}`) : null,
+      dl && dl.old_copies ? el("span", {}, `${dl.old_copies} older cop${dl.old_copies > 1 ? "ies" : "y"} kept`) : null),
+    el("div", { class: "toolbar" }, actions),
+    dl && dl.present ? await filePreview(id, dl.kind) : el("p", { class: "empty" }, dl ? "The downloaded copy is missing from the data folder." : "Download the file to read it here."));
+}
+
+async function filePreview(id, kind) {
+  const src = `/files/${id}/view`;
+  if (kind === "pdf") return el("iframe", { class: "pdf", src, title: "PDF" });
+  if (kind === "image") return el("img", { class: "preview", src, alt: "" });
+  if (kind === "text") {
+    try {
+      const resp = await fetch(src);
+      return el("pre", { class: "text-file" }, await resp.text());
+    } catch (e) {
+      return el("p", { class: "error" }, e.message);
+    }
+  }
+  return el("p", { class: "empty" }, "The app can't show this kind of file yet. Use “Show in folder” to open it with your computer's app.");
+}
+
+// ---------- routing ----------
 function route() {
-  const m = location.hash.match(/^#\/course\/(\d+)(?:\/(\w+))?/);
-  const id = m ? Number(m[1]) : null;
-  const tab = m && TABS.some(([key]) => key === m[2]) ? m[2] : "tasks";
-  renderCourses(id);
-  if (id === null) renderUpcoming(); else renderCourse(id, tab);
+  const hash = location.hash;
+  let m;
+  if ((m = hash.match(/^#\/task\/(\d+)/))) {
+    renderCourses(state.tasks.find((t) => t.id === Number(m[1]))?.course_id ?? null);
+    renderTask(Number(m[1]));
+  } else if ((m = hash.match(/^#\/file\/(\d+)/))) {
+    renderFile(Number(m[1]));
+  } else if ((m = hash.match(/^#\/course\/(\d+)\/page\/(.+)$/))) {
+    renderCourses(Number(m[1]));
+    renderPage(Number(m[1]), decodeURIComponent(m[2]));
+  } else if ((m = hash.match(/^#\/course\/(\d+)(?:\/(\w+))?/))) {
+    const id = Number(m[1]);
+    const tab = TABS.some(([key]) => key === m[2]) ? m[2] : "tasks";
+    renderCourses(id);
+    renderCourse(id, tab);
+  } else {
+    renderCourses(null);
+    renderUpcoming();
+  }
+  window.scrollTo(0, 0);
 }
 
 // ---------- data and sync ----------
 async function load() {
   const since = new Date(Date.now() - 14 * 86400000).toISOString();
-  const [c, t, a] = await Promise.all([api("/api/courses"), api("/api/tasks"),
-                                       api(`/api/announcements?since=${encodeURIComponent(since)}&limit=20`)]);
+  const [c, t, a, u, h] = await Promise.all([api("/api/courses"), api("/api/tasks"),
+    api(`/api/announcements?since=${encodeURIComponent(since)}&limit=20`), api("/api/updated"), api("/api/hidden")]);
   state.courses = c.courses;
   state.tasks = t.tasks;
   state.announcements = a.announcements;
+  state.updated = u.files;
+  state.hidden = h;
   state.material = {}; // fetched again per course when shown
   route();
 }
 
 function showSync(s) {
   const label = document.getElementById("sync-status");
-  const button = document.getElementById("sync-button");
-  button.disabled = s.running;
+  const btn = document.getElementById("sync-button");
+  btn.disabled = s.running;
   label.className = s.error ? "error" : "muted";
   if (s.running) {
     label.textContent = s.total ? `Syncing… ${s.done} / ${s.total} courses` : "Syncing…";
@@ -312,12 +645,12 @@ async function pollSync() {
 }
 
 document.getElementById("sync-button").addEventListener("click", async () => {
-  const { sync } = await api("/api/sync", { method: "POST", headers: { "X-Canvas-App": "1" } });
+  const { sync } = await post("/api/sync");
   state.wasSyncing = true;
   showSync(sync);
   setTimeout(pollSync, 500);
 });
 window.addEventListener("hashchange", route);
 load().then(pollSync).catch((e) => {
-  fill(document.getElementById("main"),el("p", { class: "error" }, `Could not load: ${e.message}`));
+  fill(main(), el("p", { class: "error" }, `Could not load: ${e.message}`));
 });
