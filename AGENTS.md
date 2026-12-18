@@ -154,6 +154,13 @@ _Last updated: 2026-12-18_
   page, answers cached in `ai_answers`. Keys in `settings.AI_KEY_FILE` (`.canvas_ai_keys` next to the token,
   `{host: key}`), sent only to their own host, never to the page; `forget()` removes them. 73 tests pass on
   3.12 and 3.9 (fake AI service in `test_app.py`). Not yet tried with a real key.
+- **Tier 4 rest (2026-12-18):** `AnthropicClient` (raw HTTP per the current docs: `x-api-key`,
+  `anthropic-version: 2026-10-21`, no `temperature`, `output_config.effort: low`, `fallbacks: "default"` +
+  beta `server-side-fallback-2026-07-01` on models that take it; retries without effort on a 400 about it)
+  and `CLIClient` (Claude Code `-p --output-format json --tools "" --no-session-persistence`, prompt on
+  stdin; agy `--output-format json --mode plan`, prompt as `-p=…` (refused if agy is a .bat/.cmd); Codex
+  `exec --sandbox read-only -`, untried). Runs in an empty temp folder, `CANVAS_TOKEN`/`CANVAS_AI_KEY` removed
+  from its environment. 75 tests pass.
 - Git repository set up (branch `main`, no remote yet).
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
   user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
@@ -181,6 +188,5 @@ PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put o
    score is 100% by construction: check the file's date before trusting a score.
 2. (On hold) A classmate tries the first start on their own computer (and someone on a Mac), per PLAN.md 2.1's
    "Done when". Fix what they trip over.
-3. Rest of tier 4: Anthropic's Messages API backend (check the current API docs first) and command-line
-   tools (`claude -p`, `codex exec`, `agy`) via subprocess with a list of arguments and a time limit.
+3. Tier 5 of [PLAN.md](PLAN.md) (polish and later). Ask the user which items matter most.
    Keep PLAN.md's "Decisions the user needs to make" table up to date.

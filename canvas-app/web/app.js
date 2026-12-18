@@ -949,7 +949,8 @@ function aiSettings() {
 function aiSettingsForm(s, box) {
   const P = s.providers;
   const provider = el("select", { "aria-label": "AI provider" },
-    Object.entries(P).map(([id, p]) => el("option", { value: id, selected: id === s.provider ? "" : null }, p.label)));
+    Object.entries(P).map(([id, p]) => el("option", { value: id, selected: id === s.provider ? "" : null },
+      p.label + (p.kind === "cli" && !p.installed ? " (not installed)" : ""))));
   const baseUrl = el("input", { type: "url", class: "wide", placeholder: "https://…/v1", "aria-label": "Address" });
   const models = el("datalist", { id: "ai-models" });
   const model = el("input", { type: "text", class: "wide", list: "ai-models", "aria-label": "Model", spellcheck: "false" });
@@ -969,6 +970,16 @@ function aiSettingsForm(s, box) {
     fill(freeList);
     note.textContent = s.note.replace(/^Ranking a task/, "With AI on, ranking a task");
     if (id === "off") { fill(fields, el("p", { class: "muted" }, "The app uses its own rules only. Nothing is sent anywhere.")); return; }
+    if (p.kind === "cli") {
+      model.placeholder = "Empty: the tool's default model";
+      fill(fields,
+        p.note ? el("p", { class: "muted" }, p.note) : null,
+        p.installed ? el("p", {}, `Found “${p.tool}” on this computer.`)
+                    : el("p", { class: "error" }, `“${p.tool}” isn't installed on this computer (or isn't on the PATH). Install it and sign in to it first.`),
+        el("label", {}, el("span", {}, "Model"), model));
+      return;
+    }
+    model.placeholder = "";
     fill(fields,
       p.note ? el("p", { class: "muted" }, p.note) : null,
       el("label", {}, el("span", {}, "Address"), baseUrl),

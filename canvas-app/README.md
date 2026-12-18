@@ -33,9 +33,10 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   linked from the course's modules.
 - **Finished courses** (folded away in the list) are those Canvas calls finished, those whose end date has
   passed, and those whose term started more than a year ago. They're fetched once, not on every sync.
-- **AI ranking (optional, off unless you turn it on).** In Settings, choose an AI service and paste your
-  own key: OpenRouter (a free account and its free models are enough), OpenAI, or Ollama / LM Studio on
-  your own computer. A task's page then has **Rank with AI**: the AI puts the rules' material in order and
+- **AI ranking (optional, off unless you turn it on).** In Settings, choose the AI you already have:
+  OpenRouter (a free account and its free models are enough), Anthropic's API, OpenAI, Ollama or
+  LM Studio on your own computer (each with your own key, where it needs one), or a command-line tool you're
+  signed in to: Claude Code, Codex or agy (no key: it uses your subscription). A task's page then has **Rank with AI**: the AI puts the rules' material in order and
   says why. The first time, the app tells you exactly what will be sent. Answers are saved, so asking
   again costs nothing; if the AI fails, the rules' list stays.
 - **Groups and people.** Your groups with their members, and the groups you could join. **Join** and
@@ -82,7 +83,7 @@ variables are listed at the top of `settings.py`.
 | `relevance.py` | the rules for "material for this task" |
 | `files.py` | downloads, pictures inside pages, "show in folder" |
 | `office.py` | shows Word, PowerPoint and Excel files and zip contents (standard library only) |
-| `ai.py` | optional AI ranking: settings, keys (one per service, next to your token), the request and its answer |
+| `ai.py` | optional AI ranking: settings, keys (one per service, next to your token), the three kinds of provider (OpenAI-compatible, Anthropic, command-line tools) |
 | `groups.py` | joining and leaving groups, the only changes the app makes in Canvas; the people list |
 | `eval_relevance.py` | measures the suggestions against your own answers |
 | `test_live.py` | read-only check that the Canvas endpoints still answer as the app expects (uses your token) |
@@ -99,7 +100,9 @@ variables are listed at the top of `settings.py`.
 - Your token stays on this computer and is only ever sent to Canvas.
 - AI is off until you turn it on. Your AI key is saved next to the token, only for the service you saved
   it for, and is never shown on the page. Ranking sends task and material names and short excerpts (never
-  your token, grades or files) to the service you chose, and asks you before the first time.
+  your token, grades or files) to the service you chose, and asks you before the first time. A
+  command-line tool runs with its tools off (or read-only), in an empty folder, without your token in its
+  environment.
 - The app only reads from Canvas, except when you join or leave a group, which it asks you to confirm
   first. That code lives in `groups.py` alone, and a test checks that no other file can change anything.
 - Canvas content is cleaned before it's shown, and shown in frames where scripts can't run. Downloaded

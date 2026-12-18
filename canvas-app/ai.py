@@ -3,8 +3,13 @@
 The rules in relevance.py always decide what the candidates are. The AI only reorders them and adds a
 short reason, when the user presses "Rank with AI" on a task. Nothing runs in the background.
 
-Providers: any service that speaks the OpenAI chat-completions API: OpenRouter (default, with its free
-models), OpenAI, and Ollama or LM Studio on this computer. Standard library only (urllib).
+Three kinds of provider, standard library only:
+- "openai": any service that speaks the OpenAI chat-completions API: OpenRouter (with its free models),
+  OpenAI, and Ollama or LM Studio on this computer (urllib).
+- "anthropic": Anthropic's Messages API (urllib; the format follows the current API docs).
+- "cli": a command-line AI tool the user is already signed in to (Claude Code, Codex, agy), run with
+  subprocess: arguments as a list (never a shell), in an empty temporary folder, with tools off where the
+  tool allows it, the Canvas token and AI keys removed from its environment, and a time limit.
 
 Keys are saved in their own file next to the Canvas token, one per service host, and a key is only ever
 sent to the host it was saved for. Keys are never logged, never put in error messages and never sent to
@@ -14,7 +19,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -26,20 +34,36 @@ import settings
 
 PROVIDERS = {
     "off": {"label": "Off"},
-    "openrouter": {"label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model": "openrouter/free",
+    "openrouter": {"kind": "openai", "label": "OpenRouter", "base_url": "https://openrouter.ai/api/v1", "model": "openrouter/free",
                    "key": "required", "key_url": "https://openrouter.ai/settings/keys",
                    "note": "“openrouter/free” lets OpenRouter pick one of its free models each time. Free models "
                            "allow a limited number of requests per day."},
-    "ollama": {"label": "Ollama (on this computer)", "base_url": "http://localhost:11434/v1", "model": "",
+    "anthropic": {"kind": "anthropic", "label": "Anthropic (Claude API)", "base_url": "https://api.anthropic.com",
+                  "model": "claude-opus-5-5", "key": "required", "key_url": "https://platform.claude.com",
+                  "note": "Needs an API key from the Claude Console. API use is billed by Anthropic separately "
+                          "from a Claude subscription; to use your subscription instead, choose Claude Code."},
+    "claude-code": {"kind": "cli", "tool": "claude", "label": "Claude Code (your Claude subscription)",
+                    "model": "", "key": "none",
+                    "note": "Uses the Claude Code you're signed in to on this computer. Each ranking starts it once, "
+                            "with its tools off, in an empty folder. Leave the model empty for its default."},
+    "codex": {"kind": "cli", "tool": "codex", "label": "Codex (your ChatGPT subscription)", "model": "", "key": "none",
+              "note": "Uses the Codex CLI you're signed in to on this computer, read-only, in an empty folder. "
+                      "Leave the model empty for its default."},
+    "agy": {"kind": "cli", "tool": "agy", "label": "agy", "model": "", "key": "none",
+            "note": "Uses the agy you're signed in to on this computer, in plan mode (it changes nothing), in an "
+                    "empty folder. Leave the model empty for its default."},
+    "ollama": {"kind": "openai", "label": "Ollama (on this computer)", "base_url": "http://localhost:11434/v1", "model": "",
                "key": "none", "note": "Start Ollama and download a model first (for example: ollama pull qwen3)."},
-    "lmstudio": {"label": "LM Studio (on this computer)", "base_url": "http://localhost:1234/v1", "model": "",
+    "lmstudio": {"kind": "openai", "label": "LM Studio (on this computer)", "base_url": "http://localhost:1234/v1", "model": "",
                  "key": "none", "note": "Start LM Studio's local server and load a model first."},
-    "openai": {"label": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "", "key": "required",
+    "openai": {"kind": "openai", "label": "OpenAI", "base_url": "https://api.openai.com/v1", "model": "", "key": "required",
                "key_url": "https://platform.openai.com/api-keys"},
-    "custom": {"label": "Another OpenAI-compatible service", "base_url": "", "model": "", "key": "optional"},
+    "custom": {"kind": "openai", "label": "Another OpenAI-compatible service", "base_url": "", "model": "", "key": "optional"},
 }
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
 TIMEOUT = 90          # seconds to wait for an answer (free models can be slow)
+CLI_TIMEOUT = 180     # command-line tools start up first
+MODEL_NAME = re.compile(r"^[\w.:/@-]{1,120}$")
 MAX_CANDIDATES = 40
 MAX_DESCRIPTION = 2500  # characters of the task's description sent along
 MAX_EXCERPT = 160       # characters of a page's text per candidate
@@ -49,10 +73,20 @@ ANSWER_TTL = 30 * 86400
 class AIError(Exception):
     """The AI couldn't be used. The message says why, in plain words, and never contains a key."""
 
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status  # the HTTP status, when there was one
 
-def privacy_note(base_url):
+
+def privacy_note(provider, base_url):
+    preset = PROVIDERS.get(provider) or {}
     host = urlparse(base_url or "").netloc or "the AI service"
-    where = "stays on this computer" if urlparse(base_url or "").hostname in LOCAL_HOSTS else f"is sent to {host}"
+    if preset.get("kind") == "cli":
+        where = f"is given to {preset['label'].split(' (')[0]}, which sends it to the AI service it uses"
+    elif urlparse(base_url or "").hostname in LOCAL_HOSTS:
+        where = "stays on this computer"
+    else:
+        where = f"is sent to {host}"
     return (f"Ranking a task {where}: the task's name and description, and the names of the candidate files "
             "and pages with their module names and a line of each page's text. Your Canvas token, your "
             "grades and your files themselves are never sent.")
@@ -61,6 +95,12 @@ def privacy_note(base_url):
 # ---------- saved settings and keys ----------
 def _host(base_url):
     return (urlparse(base_url or "").netloc or "").lower()
+
+
+def _scope(provider, base_url):
+    """What an agreement (and a key) belongs to: the service's host, or the command-line tool."""
+    preset = PROVIDERS.get(provider) or {}
+    return f"cli:{preset['tool']}" if preset.get("kind") == "cli" else _host(base_url)
 
 
 def _read_json(path):
@@ -110,11 +150,12 @@ def save_config(provider, base_url=None, model=None, key=None, forget_key=False)
     cfg["provider"] = provider
     if provider != "off":
         preset = PROVIDERS[provider]
-        cfg["base_url"] = check_base_url(base_url or preset.get("base_url"))
+        cli = preset.get("kind") == "cli"
+        cfg["base_url"] = "" if cli else check_base_url(base_url or preset.get("base_url"))
         cfg["model"] = (model if model is not None else preset.get("model") or "").strip()
-        if not cfg["model"]:
+        if not cfg["model"] and not cli:
             raise AIError("Choose a model.")
-        if len(cfg["model"]) > 200 or re.search(r"\s", cfg["model"]):
+        if cfg["model"] and not MODEL_NAME.match(cfg["model"]):
             raise AIError("That doesn't look like a model name (they have no spaces, like openrouter/free).")
     _write_json(settings.AI_CONFIG_FILE, cfg)
     keys = _read_json(settings.AI_KEY_FILE)
@@ -130,28 +171,47 @@ def save_config(provider, base_url=None, model=None, key=None, forget_key=False)
     return cfg
 
 
-def agree(base_url):
+def agree():
     cfg = load_config()
-    host = _host(base_url)
-    if host not in cfg["agreed"]:
-        cfg["agreed"].append(host)
+    scope = _scope(cfg["provider"], cfg["base_url"])
+    if scope not in cfg["agreed"]:
+        cfg["agreed"].append(scope)
         _write_json(settings.AI_CONFIG_FILE, cfg)
+
+
+def tool_path(tool):
+    return shutil.which(tool)
 
 
 def public_settings():
     """What the page may see: no keys, only whether one is saved."""
     cfg = load_config()
-    needs = PROVIDERS[cfg["provider"]].get("key", "none")
-    has_key = bool(key_for(cfg["base_url"])) if cfg["provider"] != "off" else False
-    ready = cfg["provider"] != "off" and bool(cfg["model"]) and (has_key or needs != "required")
+    preset = PROVIDERS[cfg["provider"]]
+    needs = preset.get("key", "none")
+    cli = preset.get("kind") == "cli"
+    has_key = bool(key_for(cfg["base_url"])) if cfg["provider"] != "off" and not cli else False
+    if cfg["provider"] == "off":
+        ready = False
+    elif cli:
+        ready = bool(tool_path(preset["tool"]))
+    else:
+        ready = bool(cfg["model"]) and (has_key or needs != "required")
+    providers = {}
+    for pid, p in PROVIDERS.items():
+        providers[pid] = dict(p)
+        if p.get("kind") == "cli":
+            providers[pid]["installed"] = bool(tool_path(p["tool"]))
     return {"provider": cfg["provider"], "base_url": cfg["base_url"], "model": cfg["model"], "has_key": has_key,
             "key_from_env": bool(os.environ.get("CANVAS_AI_KEY")), "ready": ready,
-            "agreed": _host(cfg["base_url"]) in cfg["agreed"], "note": privacy_note(cfg["base_url"]),
-            "providers": PROVIDERS}
+            "agreed": _scope(cfg["provider"], cfg["base_url"]) in cfg["agreed"],
+            "note": privacy_note(cfg["provider"], cfg["base_url"]), "providers": providers}
 
 
 # ---------- talking to the service ----------
-class Client:
+class _HTTPClient:
+    """What the two web backends share: requests, timeouts and plain error messages."""
+    auth_hint = "Check it in Settings."
+
     def __init__(self, base_url, model, key=None, timeout=TIMEOUT):
         self.base_url, self.model, self.key, self.timeout = check_base_url(base_url), model, key, timeout
         self.host = urlparse(self.base_url).hostname
@@ -164,15 +224,15 @@ class Client:
         handlers = [urllib.request.ProxyHandler({})] if self.host in LOCAL_HOSTS else []
         return urllib.request.build_opener(*handlers).open(req, timeout=self.timeout)
 
-    def request(self, path, body=None):
-        headers = {"Accept": "application/json", "User-Agent": "canvas-study-app",
-                   "X-Title": "Canvas study app"}  # OpenRouter shows this name in your activity list
+    def headers(self):
+        return {}
+
+    def request(self, path, body=None, extra=None):
+        headers = {"Accept": "application/json", "User-Agent": "canvas-study-app", **self.headers(), **(extra or {})}
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        if self.key:
-            headers["Authorization"] = f"Bearer {self.key}"
         req = urllib.request.Request(self.base_url + path, data=data, headers=headers,
                                      method="POST" if data is not None else "GET")
         name = urlparse(self.base_url).netloc
@@ -180,7 +240,7 @@ class Client:
             with self._open(req) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
-            raise AIError(self._http_error(e, name)) from None
+            raise AIError(self._http_error(e, name), e.code) from None
         except (socket.timeout, TimeoutError):
             raise AIError(f"{name} didn't answer within {self.timeout} seconds. Try again, or pick a faster model.") from None
         except urllib.error.URLError as e:
@@ -200,6 +260,10 @@ class Client:
         except Exception:  # noqa: BLE001 - any body at all
             pass
         detail = self._scrub(detail)[:300]
+        if "credit balance" in detail.lower():
+            return f"{name} says your account has no credit left. Add some in its billing settings, or pick another provider."
+        if e.code in (500, 502, 503, 529):
+            return f"{name} is busy or having trouble right now ({e.code}). Try again in a minute."
         text = {401: f"{name} didn't accept the key. Check it in Settings.",
                 402: f"{name} says your account has no credit left for this model. Pick a free model.",
                 403: f"{name} refused the request.",
@@ -207,6 +271,17 @@ class Client:
                 429: f"{name} says you've made too many requests. Free models allow only so many per minute and "
                      "per day: wait a bit, or pick another model."}.get(e.code, f"{name} answered with an error ({e.code}).")
         return f"{text} ({detail})" if detail and e.code not in (401,) else text
+
+
+
+class Client(_HTTPClient):
+    """OpenAI-compatible services (OpenRouter, OpenAI, Ollama, LM Studio …)."""
+
+    def headers(self):
+        h = {"X-Title": "Canvas study app"}  # OpenRouter shows this name in your activity list
+        if self.key:
+            h["Authorization"] = f"Bearer {self.key}"
+        return h
 
     def chat(self, system, user, max_tokens=1500):
         """(answer text, the model that answered)."""
@@ -244,20 +319,144 @@ class Client:
         return sorted(found, key=lambda m: (not m["free"], m["id"] != "openrouter/free", m["id"]))
 
 
+class AnthropicClient(_HTTPClient):
+    """Anthropic's Messages API (POST /v1/messages), as its current docs describe it."""
+    VERSION = "2026-10-21"
+    # models that take server-side refusal fallbacks; "default" lets Anthropic pick the fallback model
+    FALLBACK_MODELS = {"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5"}
+    FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+    def headers(self):
+        return {"x-api-key": self.key or "", "anthropic-version": self.VERSION}
+
+    def chat(self, system, user, max_tokens=4000):
+        body = {"model": self.model, "max_tokens": max_tokens, "system": system,
+                "messages": [{"role": "user", "content": user}],
+                "output_config": {"effort": "low"}}  # a short ranking job: little thinking needed
+        extra = {}
+        if self.model in self.FALLBACK_MODELS:
+            body["fallbacks"] = "default"
+            extra["anthropic-beta"] = self.FALLBACK_BETA
+        try:
+            out = self.request("/v1/messages", body, extra)
+        except AIError as e:
+            if e.status != 400 or "effort" not in str(e).lower():
+                raise
+            body.pop("output_config")  # an older model that has no effort setting
+            out = self.request("/v1/messages", body, extra)
+        if out.get("stop_reason") == "refusal":
+            raise AIError("Claude declined to answer this one. Try again, or pick another model.")
+        text = "".join(b.get("text", "") for b in out.get("content") or [] if isinstance(b, dict) and b.get("type") == "text")
+        if not text.strip():
+            hint = " (it ran out of room)" if out.get("stop_reason") == "max_tokens" else ""
+            raise AIError(f"Claude's answer was empty{hint}. Try again.")
+        return text.strip(), out.get("model") or self.model
+
+    def models(self):
+        out = self.request("/v1/models?limit=100")
+        return [{"id": m["id"], "free": False} for m in out.get("data") or [] if isinstance(m, dict) and m.get("id")]
+
+
+def _cli_args(tool, model, prompt):
+    """(argument list, text for stdin) to run a command-line tool once. Never through a shell."""
+    exe = tool_path(tool)
+    if not exe:
+        raise AIError(f"Couldn't find “{tool}” on this computer. Install it and sign in, or pick another provider.")
+    batch = exe.lower().endswith((".bat", ".cmd"))
+    if model and not MODEL_NAME.match(model):
+        raise AIError("That doesn't look like a model name.")
+    if tool == "claude":
+        args = [exe, "-p", "--output-format", "json", "--tools", "", "--no-session-persistence"]
+        return args + (["--model", model] if model else []), prompt
+    if tool == "codex":
+        args = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never"]
+        return args + (["--model", model] if model else []) + ["-"], prompt
+    if tool == "agy":
+        if batch:  # the prompt has to go on its command line, which a batch file would parse
+            raise AIError("agy has to be the agy program itself, not a batch file. Reinstall it, or pick another provider.")
+        args = [exe, "--output-format", "json", "--mode", "plan", "--print-timeout", f"{CLI_TIMEOUT - 10}s"]
+        return args + (["--model", model] if model else []) + [f"-p={prompt}"], None
+    raise AIError("Unknown tool.")
+
+
+def _cli_answer(tool, stdout):
+    """(answer text, model name) from a tool's output."""
+    if tool == "codex":
+        return stdout.strip(), "Codex"
+    try:
+        out = json.loads(stdout.strip().splitlines()[-1] if stdout.strip() else "")
+    except (ValueError, IndexError):
+        raise AIError(f"{tool} answered with something the app can't read. Is it up to date?") from None
+    if tool == "claude":
+        if out.get("is_error") or out.get("subtype") not in (None, "success"):
+            raise AIError(f"Claude Code stopped with an error: {str(out.get('result') or out.get('subtype'))[:200]}")
+        models = list(out.get("modelUsage") or {})
+        return str(out.get("result") or ""), (models[0] if models else "Claude Code")
+    if str(out.get("status", "SUCCESS")).upper() != "SUCCESS":
+        raise AIError(f"agy stopped with an error: {str(out.get('error') or out.get('status'))[:200]}")
+    return str(out.get("response") or ""), "agy"
+
+
+class CLIClient:
+    """A command-line AI tool the user is signed in to (their subscription), run once per question."""
+
+    def __init__(self, tool, model="", timeout=CLI_TIMEOUT):
+        self.tool, self.model, self.timeout = tool, model, timeout
+
+    def chat(self, system, user, max_tokens=None):
+        prompt = f"{system}\n\n{user}"
+        args, stdin = _cli_args(self.tool, self.model, prompt)
+        env = {k: v for k, v in os.environ.items() if k not in ("CANVAS_TOKEN", "CANVAS_AI_KEY")}
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        with tempfile.TemporaryDirectory(prefix="canvas-ai-") as empty:
+            try:
+                done = subprocess.run(args, input=stdin, capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace", cwd=empty, env=env, timeout=self.timeout,
+                                      creationflags=flags, stdin=None if stdin is not None else subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                raise AIError(f"{self.tool} didn't answer within {self.timeout} seconds. Try again.") from None
+            except OSError as e:
+                raise AIError(f"Couldn't start {self.tool}: {e.strerror or e}") from None
+        if done.returncode != 0 and not done.stdout.strip():
+            last = (done.stderr.strip().splitlines() or ["no message"])[-1][:200]
+            raise AIError(f"{self.tool} stopped with an error: {last}. Is it installed and are you signed in?")
+        text, model = _cli_answer(self.tool, done.stdout)
+        text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+        if not text:
+            raise AIError(f"{self.tool}'s answer was empty. Try again.")
+        return text, (f"{model} ({self.model})" if self.model and self.model not in model else model)
+
+    def models(self):
+        raise AIError("Command-line tools don't list their models here. Leave the model empty for the tool's default.")
+
+
+def make_client(provider, base_url, model, key=None, timeout=None):
+    preset = PROVIDERS.get(provider) or {}
+    kind = preset.get("kind")
+    if kind == "cli":
+        return CLIClient(preset["tool"], model, timeout or CLI_TIMEOUT)
+    if kind == "anthropic":
+        return AnthropicClient(base_url, model, key, timeout or TIMEOUT)
+    if kind == "openai":
+        return Client(base_url, model, key, timeout or TIMEOUT)
+    raise AIError("AI ranking is off. Turn it on in Settings.")
+
+
 def client():
     cfg = load_config()
     if cfg["provider"] == "off":
         raise AIError("AI ranking is off. Turn it on in Settings.")
-    key = key_for(cfg["base_url"])
-    if PROVIDERS[cfg["provider"]].get("key") == "required" and not key:
+    preset = PROVIDERS[cfg["provider"]]
+    key = key_for(cfg["base_url"]) if preset.get("kind") != "cli" else None
+    if preset.get("key") == "required" and not key:
         raise AIError("Paste your key in Settings first.")
-    return Client(cfg["base_url"], cfg["model"], key)
+    return make_client(cfg["provider"], cfg["base_url"], cfg["model"], key)
 
 
 def test():
     """A tiny question to check the settings. Returns (model that answered, seconds)."""
     start = time.time()
-    text, model = client().chat("Answer with JSON only.", 'Reply with {"ok": true}.', max_tokens=400)
+    text, model = client().chat("Answer with JSON only.", 'Reply with {"ok": true}.')
     if "ok" not in text.lower():
         raise AIError("The AI answered, but not as asked. Ranking may still work; try it on a task.")
     return model, round(time.time() - start, 1)

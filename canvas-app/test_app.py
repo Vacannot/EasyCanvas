@@ -1123,6 +1123,7 @@ class FakeAI:
         import http.server
         fake = self
         self.requests, self.reply, self.status, self.error = [], "", 200, ""
+        self.then_status, self.stop_reason = 200, "end_turn"  # status after one error; Anthropic's stop reason
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -1138,6 +1139,9 @@ class FakeAI:
 
             def do_GET(self):
                 fake.requests.append(("GET", self.path, dict(self.headers), None))
+                if self.headers.get("anthropic-version"):  # Anthropic's list
+                    self._answer(200, {"data": [{"id": "claude-opus-5-5", "type": "model"}], "has_more": False})
+                    return
                 self._answer(200, {"data": [{"id": "big/paid", "pricing": {"prompt": "0.001", "completion": "0.002"}},
                                             {"id": "small/model:free", "pricing": {"prompt": "0", "completion": "0"}},
                                             {"id": "music/maker:free", "architecture": {"output_modalities": ["text", "audio"]}}]})
@@ -1147,6 +1151,12 @@ class FakeAI:
                 fake.requests.append(("POST", self.path, dict(self.headers), body))
                 if fake.status != 200:
                     self._answer(fake.status, {"error": {"message": fake.error}})
+                    fake.status = fake.then_status
+                    return
+                if self.path == "/v1/messages":  # Anthropic's Messages API
+                    self._answer(200, {"model": body["model"], "stop_reason": fake.stop_reason,
+                                       "content": [{"type": "thinking", "thinking": ""},
+                                                   {"type": "text", "text": fake.reply}]})
                     return
                 self._answer(200, {"model": "small/model:free",
                                    "choices": [{"message": {"content": fake.reply}, "finish_reason": "stop"}]})
@@ -1184,7 +1194,7 @@ class AITests(ServerBase):
         for p in self.patches:
             p.start()
         self.ai.requests.clear()
-        self.ai.status, self.ai.error = 200, ""
+        self.ai.status, self.ai.error, self.ai.then_status, self.ai.stop_reason = 200, "", 200, "end_turn"
 
     def tearDown(self):
         for p in reversed(self.patches):
@@ -1273,6 +1283,81 @@ class AITests(ServerBase):
         self.assertEqual(models[0], {"id": "small/model:free", "free": True})
         self.assertEqual(models[1]["free"], False)
         self.assertEqual(len(models), 2, "models that don't write text are left out")
+
+    def test_anthropic(self):
+        root = self.ai.url[:-3]  # the fake's address without /v1
+        status, out = self.post("/api/ai", {"provider": "anthropic", "base_url": root, "key": self.KEY})
+        self.assertEqual((status, out["model"], out["ready"]), (200, "claude-opus-5-5", True))
+        self.ai.reply = '{"ok": true}'
+        status, out = self.post("/api/ai/test", {})
+        self.assertEqual((status, out["model"]), (200, "claude-opus-5-5"), out)
+        method, path, headers, body = self.ai.requests[-1]
+        headers = {k.lower(): v for k, v in headers.items()}
+        self.assertEqual((path, headers["x-api-key"], headers["anthropic-version"]), ("/v1/messages", self.KEY, "2026-10-21"))
+        self.assertNotIn("authorization", headers)
+        self.assertEqual(headers["anthropic-beta"], "server-side-fallback-2026-07-01")
+        self.assertEqual((body["fallbacks"], body["output_config"], body["system"]), ("default", {"effort": "low"}, "Answer with JSON only."))
+        self.assertNotIn("temperature", body, "this API version rejects it")
+        # an older model without effort: asked again without it
+        self.post("/api/ai", {"provider": "anthropic", "base_url": root, "model": "claude-haiku-4-5"})
+        self.ai.status, self.ai.error = 400, "effort is not supported on this model"
+        status, out = self.post("/api/ai/test", {})
+        self.assertEqual(status, 200, out)
+        self.assertNotIn("output_config", self.ai.requests[-1][3])
+        self.assertNotIn("fallbacks", self.ai.requests[-1][3])
+        self.ai.stop_reason = "refusal"
+        status, out = self.post("/api/ai/test", {})
+        self.assertEqual(status, 502)
+        self.assertIn("declined", out["error"])
+        self.ai.stop_reason, self.ai.status, self.ai.error = "end_turn", 400, "Your credit balance is too low"
+        self.assertIn("no credit left", self.post("/api/ai/test", {})[1]["error"])
+        models = json.loads(self.request(f"/api/ai/models?provider=anthropic&base_url={root}")[2])["models"]
+        self.assertEqual(models, [{"id": "claude-opus-5-5", "free": False}])
+
+    def test_command_line_tools(self):
+        ai = self.ai_module
+        seen = {}
+
+        def fake_run(args, **kw):
+            seen.update(args=args, **kw)
+            seen["folder_empty"] = not os.listdir(kw["cwd"])
+            out = json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": '{"ok": true}',
+                              "modelUsage": {"claude-opus-5-5": {}}})
+            return mock.Mock(returncode=0, stdout=out, stderr="")
+
+        with mock.patch.object(ai, "tool_path", lambda tool: f"C:/tools/{tool}.exe"), \
+                mock.patch.object(ai.subprocess, "run", fake_run), \
+                mock.patch.dict(os.environ, {"CANVAS_TOKEN": "1234~secret", "CANVAS_AI_KEY": "k"}):
+            status, out = self.post("/api/ai", {"provider": "claude-code", "model": ""})
+            self.assertEqual((status, out["ready"], out["base_url"]), (200, True, ""))
+            self.assertTrue(out["providers"]["claude-code"]["installed"])
+            text, model = ai.client().chat("SYSTEM", "USER")
+            self.assertEqual((text, model), ('{"ok": true}', "claude-opus-5-5"))
+            self.assertEqual(seen["args"], ["C:/tools/claude.exe", "-p", "--output-format", "json", "--tools", "",
+                                            "--no-session-persistence"])
+            self.assertEqual(seen["input"], "SYSTEM\n\nUSER")
+            self.assertTrue(seen["folder_empty"], "runs in an empty folder")
+            self.assertNotIn("CANVAS_TOKEN", seen["env"])
+            self.assertNotIn("CANVAS_AI_KEY", seen["env"])
+            self.assertFalse(seen.get("shell"), "never through a shell")
+            self.assertIn("is given to Claude Code", json.loads(self.request("/api/ai")[2])["note"])
+        args, stdin = None, None
+        with mock.patch.object(ai, "tool_path", lambda tool: f"/usr/bin/{tool}"):
+            args, stdin = ai._cli_args("agy", "gemini-x", "PROMPT")
+            self.assertEqual((args[-1], stdin), ("-p=PROMPT", None))
+            self.assertIn("plan", args)
+            args, stdin = ai._cli_args("codex", "", "PROMPT")
+            self.assertEqual((args[1], args[-1], stdin), ("exec", "-", "PROMPT"))
+            with self.assertRaises(ai.AIError):
+                ai._cli_args("claude", "bad model; rm", "x")
+        with mock.patch.object(ai, "tool_path", lambda tool: "C:/npm/agy.cmd"):
+            with self.assertRaises(ai.AIError):
+                ai._cli_args("agy", "", "prompt with \" & stuff")
+        with mock.patch.object(ai, "tool_path", lambda tool: None):
+            self.assertFalse(self.post("/api/ai", {"provider": "codex"})[1]["ready"], "not installed")
+        self.assertEqual(ai._cli_answer("agy", '{"status": "SUCCESS", "response": "hi"}'), ("hi", "agy"))
+        with self.assertRaises(ai.AIError):
+            ai._cli_answer("claude", '{"is_error": true, "result": "Not logged in"}')
 
     def test_parse_and_merge(self):
         ai = self.ai_module

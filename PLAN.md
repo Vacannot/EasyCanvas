@@ -33,6 +33,7 @@ Things only you can do. The app works without them, but these steps aren't finis
 - [ ] **AI ranking with a real key (4.1).** Make a free account at openrouter.ai, create a key, paste it in
   the app's Settings → AI ranking (provider OpenRouter, model `openrouter/free`), press "Save and test",
   then press "Rank with AI" on two or three tasks. Tell me if the order or the reasons look wrong.
+  (Or, with no key at all: provider "Claude Code", which uses your Claude subscription.)
 - [ ] **Join and leave a group (3.2).** None of your current courses has a group you can sign up for
   yourself (they're all "teachers choose"). When one does, open the course's Groups tab, press Join…,
   check in Canvas that you're in, then Leave… and check again. (The app asks before each change.)
@@ -357,13 +358,16 @@ these, but with packages (PyMuPDF, BeautifulSoup, markdownify).
 
 ## Tier 4: optional AI ranking
 
-> **Status (2026-12-18): first provider done (OpenRouter, decision 5).** `ai.py` has one backend for every
-> OpenAI-compatible service, so OpenRouter, OpenAI, Ollama and LM Studio are all choices in Settings.
+> **Status (2026-12-18): 4.1 and 4.2 done.** Decision 5: OpenRouter first. `ai.py` has three backends:
+> every OpenAI-compatible service (OpenRouter, OpenAI, Ollama, LM Studio), Anthropic's Messages API
+> (default `claude-opus-5-5`, effort low, refusal fallbacks on), and command-line tools (Claude Code, Codex,
+> agy). Claude Code and agy were tried for real on a made-up task (4.5 s and 10 s, sensible order);
+> Codex isn't installed here, so it's untried.
 > Default model `openrouter/free` (OpenRouter picks a free model); "List the free models" shows the
 > current ones. Settings with Test, keys per host, a note and a question before the first use, cached
-> answers, plain error messages. Tested against a fake service and in the browser with a stand-in; **not
-> yet with a real key** (in "Waiting on you"). Still to do: Anthropic's API and the command-line tools
-> (Claude Code, Codex, `agy`).
+> answers, plain error messages. Tested against fake services and in the browser with a stand-in; the
+> key-based services **not yet with a real key** (in "Waiting on you"). Ollama: same backend as
+> OpenRouter, untried because it isn't installed here.
 
 The rules from 1.4 always work. AI only reorders their candidates and may add a sentence on why. It runs
 when you press "Rank with AI" on a task, never in the background.

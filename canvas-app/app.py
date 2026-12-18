@@ -253,7 +253,7 @@ class App:
         base = query.get("base_url", [None])[0] or (cfg["base_url"] if provider == cfg["provider"] else "") \
             or preset.get("base_url")
         try:
-            models = ai.Client(base, "", ai.key_for(base), timeout=30).models()
+            models = ai.make_client(provider, base, "", ai.key_for(base), timeout=30).models()
         except ai.AIError as e:
             return HTTPStatus.BAD_GATEWAY, {"error": str(e)}
         return HTTPStatus.OK, {"models": models[:400]}
@@ -295,7 +295,7 @@ class App:
         if not settings_now["agreed"]:
             if body.get("agree") is not True:
                 return HTTPStatus.CONFLICT, {"needs_agreement": True, "note": settings_now["note"]}
-            ai.agree(settings_now["base_url"])
+            ai.agree()
         raw = json.loads(task["raw"] or "{}")
         try:
             material, info = self.ranker.rank(dict(task), raw.get("description") or "", self._ai_candidates(task),
