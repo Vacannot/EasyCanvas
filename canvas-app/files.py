@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 from canvas_util import safe_name
 from settings import CanvasError
@@ -37,10 +38,14 @@ class FileError(Exception):
 
 
 def view_kind(name):
-    """How the app shows a downloaded file: pdf, image, text or other."""
+    """How the app shows a downloaded file: pdf, image, text, office (Word, PowerPoint, Excel), zip or other."""
     ext = os.path.splitext(name or "")[1].lower()
     if ext == ".pdf":
         return "pdf"
+    if ext in (".docx", ".pptx", ".xlsx"):
+        return "office"
+    if ext == ".zip":
+        return "zip"
     if ext in VIEW_INLINE:
         return "image"
     if ext in TEXT_EXTS:
@@ -48,10 +53,29 @@ def view_kind(name):
     return "other"
 
 
+def sniff_picture(head):
+    """The picture type of a file from its first bytes, or None if it isn't a picture we show."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith(b"BM"):
+        return "image/bmp"
+    text = head.lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    if text.startswith((b"<svg", b"<?xml")) and b"<svg" in head.lower():
+        return "image/svg+xml"
+    return None
+
+
 class Files:
     def __init__(self, cache, make_api, data_dir):
         self.cache, self.make_api, self.data_dir = cache, make_api, Path(data_dir)
         self._lock = threading.Lock()  # one download at a time: simple, and kind to Canvas
+        self._sources, self._sources_lock = {}, threading.Lock()  # see remember_source
 
     # ---------- paths ----------
     def _abs(self, rel):
@@ -125,6 +149,35 @@ class Files:
         raise FileError("Too many old copies of this file; remove some in its folder first.")
 
     # ---------- pictures inside pages ----------
+    def remember_source(self, file_id, url):
+        """The Canvas address (with its verifier) a page used for a picture. Kept in memory only, and
+        used only when the API won't describe the file (a teacher's own files)."""
+        if urlparse(url).scheme == "https":
+            with self._sources_lock:
+                self._sources[file_id] = url
+                while len(self._sources) > 5000:
+                    self._sources.pop(next(iter(self._sources)))
+
+    def _picture_from_source(self, api, file_id):
+        with self._sources_lock:
+            url = self._sources.get(file_id)
+        if not url or urlparse(url).netloc.lower() != getattr(api, "host", None):
+            return None  # only ever from Canvas itself
+        tmp = self._abs(Path("images") / f"{file_id}.part-img")
+        try:
+            api.download(url, str(tmp))
+        except Exception:
+            return None
+        head = tmp.read_bytes()[:512] if tmp.is_file() else b""
+        ctype = sniff_picture(head)
+        if not ctype or tmp.stat().st_size > MAX_PICTURE:
+            tmp.unlink(missing_ok=True)
+            return None
+        rel = Path("images") / f"{file_id}{mimetypes.guess_extension(ctype) or '.img'}"
+        os.replace(tmp, self._abs(rel))
+        self.cache.save_image(file_id, str(rel), ctype)
+        return self._abs(rel), ctype
+
     def picture(self, file_id, course_id=None):
         """(path, content type) of a picture, fetched the first time. None if Canvas won't give it."""
         known = self.cache.image(file_id)
@@ -136,7 +189,7 @@ class Files:
         try:
             meta = self._meta(api, file_id, course_id)
         except FileError:
-            return None
+            return self._picture_from_source(api, file_id)
         ctype = (meta.get("content-type") or meta.get("content_type") or "").lower()
         if ctype not in PICTURE_TYPES or not meta.get("url") or (meta.get("size") or 0) > MAX_PICTURE:
             return None

@@ -780,7 +780,44 @@ async function filePreview(id, kind) {
       return el("p", { class: "error" }, e.message);
     }
   }
-  return el("p", { class: "empty" }, "The app can't show this kind of file yet. Use “Show in folder” to open it with your computer's app.");
+  if (kind === "office") {
+    try {
+      const r = await api(`/api/file/render?id=${id}`);
+      return contentFrame(r.html, "This file is empty.");
+    } catch (e) {
+      return el("p", { class: "error" }, e.message);
+    }
+  }
+  if (kind === "zip") return zipPreview(id);
+  return el("p", { class: "empty" }, "The app can't show this kind of file. Use “Show in folder” to open it with your computer's app.");
+}
+
+async function zipPreview(id) {
+  let r;
+  try { r = await api(`/api/file/zip?id=${id}`); } catch (e) { return el("p", { class: "error" }, e.message); }
+  const viewer = el("div", { class: "zip-view" });
+  const open = async (entry) => {
+    fill(viewer, el("h3", {}, entry.name.split("/").pop()), el("p", { class: "muted" }, "Loading…"));
+    const src = `/files/${id}/zip/${entry.index}`;
+    let body;
+    if (entry.kind === "pdf") body = el("iframe", { class: "pdf", src, title: entry.name });
+    else if (entry.kind === "image") body = el("img", { class: "preview", src, alt: "" });
+    else if (entry.kind === "text") body = el("pre", { class: "text-file" }, await (await fetch(src)).text());
+    else if (entry.kind === "office") {
+      try { body = contentFrame((await api(`/api/file/render?id=${id}&entry=${entry.index}`)).html, "Empty."); }
+      catch (e) { body = el("p", { class: "error" }, e.message); }
+    }
+    fill(viewer, el("h3", {}, entry.name.split("/").pop()), body);
+    viewer.scrollIntoView({ block: "start" });
+  };
+  return el("div", {},
+    el("p", { class: "muted" }, `${r.entries.length} file${r.entries.length === 1 ? "" : "s"} in this zip:`),
+    el("ul", { class: "items zip-list" }, r.entries.map((e) => el("li", {},
+      ["pdf", "image", "text", "office"].includes(e.kind)
+        ? el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); open(e); } }, e.name)
+        : el("span", {}, e.name),
+      el("span", { class: "muted" }, ` · ${fmtSize(e.size)}`)))),
+    viewer);
 }
 
 // ---------- setup and settings ----------

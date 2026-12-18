@@ -5,7 +5,7 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
 **What works so far:**
 - **Sync.** Your courses are synced into a local cache: their tasks (assignments, quizzes, graded
   discussions …, with your status and grade), modules, pages, files (name, size, date, folder: not the
-  files themselves) and announcements. Sync runs once when the app starts and whenever you press **Sync**.
+  files themselves), announcements, the syllabus, quizzes, discussions and groups. Sync runs once when the app starts and whenever you press **Sync**.
   After the first time it takes about 15 seconds: only what may have changed is fetched again.
 - **Upcoming.** Every open task across your current courses: overdue or missing first, then the next 7
   days, later, and tasks with no due date. Above them, files Canvas has updated since you downloaded them;
@@ -14,21 +14,28 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
 - **Task page.** The description, rubric, your hand-in, grade and teacher comments, and **material for this
   task**: the files and pages that belong to it, each with the reason it was picked (linked from the task,
   same part of the module, matching name …).
-- **Read in the app.** Pages, task descriptions and announcements are shown in the app, with pictures and
-  equations. Links between them stay in the app.
+- **Read in the app.** Pages, task descriptions, announcements, the syllabus, quizzes (with your results)
+  and discussions (with all replies) are shown in the app, with pictures and formulas. Links between
+  them stay in the app. Formulas are drawn by your browser, so they're sharp and work offline.
 - **Download on request.** Press Download on a file to fetch it into `data\files\`. PDFs, pictures and
-  text files show in the app; anything else opens from its folder. When Canvas has a newer version, the
+  text files show in the app, and so do Word, PowerPoint (slides with notes) and Excel files and what's
+  inside zip files (text, headings, lists, tables and pictures, not the exact layout); anything else
+  opens from its folder. When Canvas has a newer version, the
   file is marked "updated"; fetching it keeps your old copy next to it.
 - **Search everything.** The box at the top (or press `/`) searches task descriptions, page text, file and
   folder names, modules and announcements in all your courses at once, as you type. Arrow keys and Enter
   open a result; "This course only" narrows it down.
 - **Grades.** Every task with your score, and the course total where the course shows it (Canvas's own
   number, counting only graded tasks).
-- **Course pages.** The same tabs for every course: Tasks, Modules, Pages, Files and Announcements.
+- **Course pages.** The same tabs for every course: Tasks, Modules, Pages, Files, Announcements and
+  People, plus Syllabus, Quizzes, Discussions and Groups when the course has them.
   Many Chalmers courses hide the Files area and the Pages list; the app then lists the files and pages
   linked from the course's modules.
 - **Finished courses** (folded away in the list) are those Canvas calls finished, those whose end date has
   passed, and those whose term started more than a year ago. They're fetched once, not on every sync.
+- **Groups and people.** Your groups with their members, and the groups you could join. **Join** and
+  **Leave** are the only things the app changes in Canvas, and it asks you first. The people list is
+  fetched when you ask for it (long lists take a while).
 
 ## Get started
 
@@ -69,6 +76,8 @@ variables are listed at the top of `settings.py`.
 | `content.py` | makes Canvas HTML safe to show, and finds what it links to |
 | `relevance.py` | the rules for "material for this task" |
 | `files.py` | downloads, pictures inside pages, "show in folder" |
+| `office.py` | shows Word, PowerPoint and Excel files and zip contents (standard library only) |
+| `groups.py` | joining and leaving groups, the only changes the app makes in Canvas; the people list |
 | `eval_relevance.py` | measures the suggestions against your own answers |
 | `test_live.py` | read-only check that the Canvas endpoints still answer as the app expects (uses your token) |
 | `cache.py` | the SQLite cache (`data\cache.sqlite3`) |
@@ -82,7 +91,8 @@ variables are listed at the top of `settings.py`.
 - The page is only reachable from this computer (127.0.0.1). Requests that come from other web sites are
   refused.
 - Your token stays on this computer and is only ever sent to Canvas.
-- Nothing is changed in Canvas: the app only reads.
+- The app only reads from Canvas, except when you join or leave a group, which it asks you to confirm
+  first. That code lives in `groups.py` alone, and a test checks that no other file can change anything.
 - Canvas content is cleaned before it's shown, and shown in frames where scripts can't run. Downloaded
   files are never run by the app.
 - `data\` holds your cached course data, your downloads (`data\files\`) and pictures from pages

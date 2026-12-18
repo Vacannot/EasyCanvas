@@ -15,6 +15,7 @@ from unittest import mock
 
 import app as app_module
 import content
+import office
 import relevance
 import settings
 import sync
@@ -835,6 +836,27 @@ class ServerTests(unittest.TestCase):
                          [("Teach Er", ["Teacher"]), ("Ada Lovelace", ["Student"])])
         self.assertTrue(people["fetched_at"])
 
+    def test_office_and_zip_views(self):
+        folder = Path(self.tmp.name) / "data" / "files" / "1"
+        folder.mkdir(parents=True, exist_ok=True)
+        make_pptx(folder / "703-Lecture.pptx")
+        inner = Path(self.tmp.name) / "inner.docx"
+        make_zip(folder / "704-Lab.zip", {"Lab/lab.docx": make_docx(inner).read_bytes(),
+                                          "Lab/page.html": "<script>alert(1)</script>"})
+        for fid, name in ((703, "703-Lecture.pptx"), (704, "704-Lab.zip")):
+            self.cache.save_download({"file_id": fid, "course_id": 1, "name": name, "path": f"files/1/{name}",
+                                      "size": 1, "updated_at": None, "modified_at": None, "fetched_at": 0,
+                                      "old_copies": "[]"})
+        html_out = json.loads(self.request("/api/file/render?id=703")[2])["html"]
+        self.assertIn("Bode plots", html_out)
+        entries = json.loads(self.request("/api/file/zip?id=704")[2])["entries"]
+        self.assertEqual([(e["name"], e["kind"]) for e in entries], [("Lab/lab.docx", "office"), ("Lab/page.html", "text")])
+        self.assertIn("Lab 2: Filters", json.loads(self.request("/api/file/render?id=704&entry=0")[2])["html"])
+        status, headers, body = self.request("/files/704/zip/1")
+        self.assertEqual((status, headers["Content-Type"]), (200, "text/plain; charset=utf-8"), "a web page inside a zip can't run")
+        self.assertEqual(headers["Content-Security-Policy"], "sandbox")
+        self.assertEqual(self.request("/files/704/zip/9")[0], 404)
+
     def test_search_api(self):
         out = json.loads(self.request("/api/search?q=lecture")[2])
         self.assertIn("701", [r["ref"] for r in out["results"]])
@@ -956,6 +978,136 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(headers["Content-Type"].startswith("text/plain"))
         self.assertEqual(headers["Content-Security-Policy"], "sandbox")
+
+
+# ---------- small Office files, built the way Word, PowerPoint and Excel store them ----------
+PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+                    "1f15c4890000000d49444154789c6360000002000001e221bc330000000049454e44ae426082")
+W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' \
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" ' \
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"'
+P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" ' \
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" ' \
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+RELS = 'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"'
+
+
+def make_zip(path, parts):
+    import zipfile
+    with zipfile.ZipFile(path, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+    return path
+
+
+def make_docx(path):
+    return make_zip(path, {
+        "word/document.xml": f"""<w:document {W}><w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Lab 2: Filters</w:t></w:r></w:p>
+            <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Prepare</w:t></w:r><w:r><w:t xml:space="preserve"> before &lt;script&gt; the lab.</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>Read chapter 7</w:t></w:r></w:p>
+            <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/></w:numPr></w:pPr><w:r><w:t>Bring a USB stick</w:t></w:r></w:p>
+            <w:tbl><w:tr><w:tc><w:p><w:r><w:t>R</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>1 kOhm</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+            <w:p><w:r><w:drawing><a:blip r:embed="rId5"/></w:drawing></w:r></w:p>
+            </w:body></w:document>""",
+        "word/_rels/document.xml.rels": f'<Relationships {RELS}><Relationship Id="rId5" Target="media/image1.png"/></Relationships>',
+        "word/media/image1.png": PNG,
+    })
+
+
+def make_pptx(path):
+    def slide(title, bullets):
+        paras = "".join(f'<a:p><a:pPr lvl="{lvl}"/><a:r><a:t>{t}</a:t></a:r></a:p>' for lvl, t in bullets)
+        return (f'<p:sld {P}><p:cSld><p:spTree>'
+                f'<p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>{title}</a:t></a:r></a:p></p:txBody></p:sp>'
+                f'<p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody>{paras}</p:txBody></p:sp>'
+                f'</p:spTree></p:cSld></p:sld>')
+    return make_zip(path, {
+        "ppt/presentation.xml": f'<p:presentation {P}><p:sldIdLst><p:sldId r:id="rId2"/><p:sldId r:id="rId1"/></p:sldIdLst></p:presentation>',
+        "ppt/_rels/presentation.xml.rels": f'<Relationships {RELS}><Relationship Id="rId1" Target="slides/slide2.xml"/>'
+                                            f'<Relationship Id="rId2" Target="slides/slide1.xml"/></Relationships>',
+        "ppt/slides/slide1.xml": slide("Bode plots", [(0, "Magnitude"), (1, "in dB")]),
+        "ppt/slides/slide2.xml": slide("Summary", [(0, "Poles and zeros")]),
+        "ppt/slides/_rels/slide1.xml.rels": f'<Relationships {RELS}><Relationship Id="rId9" Target="../notesSlides/notesSlide1.xml"/></Relationships>',
+        "ppt/notesSlides/notesSlide1.xml": f'<p:notes {P}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
+                                           f'<p:txBody><a:p><a:r><a:t>Remember the log scale</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>',
+    })
+
+
+def make_xlsx(path):
+    S = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" ' \
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    return make_zip(path, {
+        "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Measurements" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships {RELS}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/sharedStrings.xml": f'<sst {S}><si><t>f (Hz)</t></si><si><t>Gain</t></si></sst>',
+        "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData>'
+                                    '<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c></row>'
+                                    '<row r="2"><c r="A2"><v>100</v></c><c r="C2"><v>0.30000000000000004</v></c></row>'
+                                    '<row r="3"><c r="A3" s="1"><v>46343.8</v></c><c r="B3" s="2"><v>46000</v></c></row>'
+                                    '</sheetData></worksheet>',
+        "xl/styles.xml": f'<styleSheet {S}><numFmts><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd hh:mm"/></numFmts>'
+                         '<cellXfs><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="14"/></cellXfs></styleSheet>',
+    })
+
+
+class FormulaTests(unittest.TestCase):
+    def test_equation_pictures_become_mathml(self):
+        img = ('<p>Speed <img class="equation_image" title="v_1" src="https://canvas.example.edu/equation_images/v_1?scale=1" '
+               'alt="LaTeX: v_1" data-equation-content="v_1" x-canvaslms-safe-mathml="&lt;math xmlns=&quot;'
+               'http://www.w3.org/1998/Math/MathML&quot;&gt;&lt;msub&gt;&lt;mi&gt;v&lt;/mi&gt;&lt;mn&gt;1&lt;/mn&gt;'
+               '&lt;/msub&gt;&lt;script&gt;x&lt;/script&gt;&lt;/math&gt;"> here</p>')
+        out = content.clean(img, BASE)
+        self.assertEqual(out, "<p>Speed <math><msub><mi>v</mi><mn>1</mn></msub></math> here</p>")
+        bare = '<img class="equation_image" src="javascript:x" alt="LaTeX: \\frac{a}{b} &lt; 1">'
+        self.assertEqual(content.clean(bare, BASE), '<code class="latex">\\frac{a}{b} &lt; 1</code>', "no usable picture")
+        self.assertIn("<math", content.clean('<math display="block"><mi>x</mi></math>', BASE))
+
+
+class OfficeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_word(self):
+        out = office.render(make_docx(self.dir / "lab.docx"))
+        self.assertIn("<h2>Lab 2: Filters</h2>", out)
+        self.assertIn("<strong>Prepare</strong>", out)
+        self.assertIn("&lt;script&gt;", out, "text is escaped")
+        self.assertIn("<ul><li>Read chapter 7</li><li>Bring a USB stick</li></ul>", out)
+        self.assertIn("<td>1 kOhm</td>", out)
+        self.assertIn('src="data:image/png;base64,', out)
+        cleaned = content.clean(out, BASE, None)
+        self.assertIn("data:image/png;base64,", cleaned, "the picture survives cleaning")
+
+    def test_powerpoint(self):
+        out = office.render(make_pptx(self.dir / "f3.pptx"))
+        self.assertLess(out.index("Bode plots"), out.index("Summary"), "slides in the presentation's order")
+        self.assertIn("<h6>Slide 1</h6><h3>Bode plots</h3>", out)
+        self.assertIn('<li style="margin-left: 1.2em">in dB</li>', out)
+        self.assertIn("<aside><b>Notes</b><p>Remember the log scale</p></aside>", out)
+
+    def test_excel(self):
+        out = office.render(make_xlsx(self.dir / "data.xlsx"))
+        self.assertIn("<h3>Measurements</h3>", out)
+        self.assertIn("<tr><td>f (Hz)</td><td>Gain</td></tr>", out)
+        self.assertIn("<tr><td>100</td><td></td><td>0.3</td></tr>", out)
+        self.assertIn("<tr><td>2026-11-17 19:12</td><td>2025-12-09</td></tr>", out, "dates shown as dates")
+
+    def test_zip_and_damaged_files(self):
+        z = make_zip(self.dir / "lab.zip", {"lab/readme.txt": "hello", "lab/": "", "lab/data.xlsx": b"x"})
+        entries = office.zip_entries(z)
+        self.assertEqual([e["name"] for e in entries], ["lab/readme.txt", "lab/data.xlsx"])
+        self.assertEqual(office.zip_read(z, entries[0]["index"]), ("readme.txt", b"hello"))
+        with self.assertRaises(office.OfficeError):
+            office.zip_read(z, 99)
+        bad = self.dir / "bad.docx"
+        bad.write_bytes(b"not a zip")
+        with self.assertRaises(office.OfficeError):
+            office.render(bad)
 
 
 GOOD_TOKEN = "1234~" + "a" * 60

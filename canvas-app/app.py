@@ -14,6 +14,7 @@ if sys.version_info < (3, 9):
 
 import argparse  # noqa: E402  (after the version check, so old Pythons get a clear message)
 import html
+import io
 import json
 import logging
 import mimetypes
@@ -26,6 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
 import content
+import office
 import relevance
 import settings
 from cache import Cache
@@ -80,6 +82,8 @@ class App:
                 kind = info["kind"]
             if kind == "file":
                 if use == "image":
+                    if info.get("source") and self.files:
+                        self.files.remember_source(info["id"], info["source"])
                     course = f"?course={info['course_id']}" if info.get("course_id") else ""
                     return f"/files/{info['id']}/image{course}"
                 return f"/#/file/{info['id']}"
@@ -218,6 +222,39 @@ class App:
         except GroupError as e:
             return HTTPStatus.CONFLICT, {"error": str(e)}
         return HTTPStatus.OK, {"ok": True, "group": group}
+
+    def _downloaded(self, query):
+        file_id = _int(query, "id")
+        path = self.files.local_path(file_id) if self.files and file_id is not None else None
+        return path
+
+    def api_file_render(self, query, body=None):
+        """A downloaded Word, PowerPoint or Excel file (or one inside a downloaded zip) as cleaned HTML."""
+        path = self._downloaded(query)
+        if not path:
+            return HTTPStatus.NOT_FOUND, {"error": "This file isn't downloaded."}
+        index = _int(query, "entry")
+        try:
+            if index is None:
+                out = office.render(path)
+            else:
+                name, data = office.zip_read(path, index)
+                out = office.render(io.BytesIO(data), name)
+        except office.OfficeError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+        return HTTPStatus.OK, {"html": self.clean(out)}
+
+    def api_file_zip(self, query, body=None):
+        path = self._downloaded(query)
+        if not path:
+            return HTTPStatus.NOT_FOUND, {"error": "This file isn't downloaded."}
+        try:
+            entries = office.zip_entries(path)
+        except office.OfficeError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+        for e in entries:
+            e["kind"] = view_kind(e["name"])
+        return HTTPStatus.OK, {"entries": entries}
 
     def api_syllabus(self, query, body=None):
         course = _int(query, "course_id")
@@ -382,13 +419,14 @@ class App:
            "/api/announcement": api_announcement, "/api/page": api_page, "/api/task": api_task,
            "/api/file": api_file, "/api/updated": api_updated, "/api/hidden": api_hidden,
            "/api/search": api_search, "/api/syllabus": api_syllabus, "/api/quiz": api_quiz,
-           "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people}
+           "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people,
+           "/api/file/render": api_file_render, "/api/file/zip": api_file_zip}
     POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people}
 
 
-_FILE_ROUTE = re.compile(r"^/files/(\d+)/(view|image)$")
+_FILE_ROUTE = re.compile(r"^/files/(\d+)/(view|image|zip/(\d+))$")
 
 
 def make_handler(app):
@@ -498,8 +536,20 @@ def make_handler(app):
             if not target:
                 self._send(HTTPStatus.NOT_FOUND, b"This file isn't downloaded.", "text/plain; charset=utf-8")
                 return
-            kind = view_kind(target.name)
-            name = quote(target.name.split("-", 1)[-1])
+            if m.group(3) is not None:  # a file inside a downloaded zip
+                try:
+                    inner, data = office.zip_read(target, int(m.group(3)))
+                except office.OfficeError as e:
+                    self._send(HTTPStatus.NOT_FOUND, str(e).encode("utf-8"), "text/plain; charset=utf-8")
+                    return
+                self._serve(inner, data)
+            else:
+                self._serve(target.name.split("-", 1)[-1], target.read_bytes())
+
+        def _serve(self, filename, data):
+            """A downloaded file (or one from inside a zip), served so that nothing in it can run."""
+            kind = view_kind(filename)
+            name = quote(filename)
             if kind == "pdf":
                 ctype, disposition, extra = "application/pdf", "inline", {}
             elif kind == "image":
@@ -512,7 +562,7 @@ def make_handler(app):
                 ctype, disposition = "application/octet-stream", "attachment"
                 extra = {"Content-Security-Policy": "sandbox"}
             extra["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{name}"
-            self._send(HTTPStatus.OK, target.read_bytes(), ctype, extra)
+            self._send(HTTPStatus.OK, data, ctype, extra)
 
         def _static(self, path):
             name = "index.html" if path in ("", "/") else path.lstrip("/")

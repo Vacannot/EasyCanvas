@@ -30,3 +30,17 @@ hr { border: 0; border-top: 1px solid var(--line); }
 .entry > .who span { color: var(--muted); margin-left: .4em; }
 .replies { margin-left: 1.2em; padding-left: .8em; border-left: 2px solid var(--line); }
 .deleted { color: var(--muted); font-style: italic; }
+
+/* PowerPoint slides (office.py): one card per slide, notes below */
+body > section { border: 1px solid var(--line); border-radius: 8px; padding: .6em 1em; margin: 0 0 1em; }
+body > section > h6 { margin: 0 0 .4em; font-size: .75rem; color: var(--muted); text-transform: uppercase;
+                      letter-spacing: .05em; }
+body > section img { max-height: 420px; }
+body > section > aside { margin-top: .6em; padding-top: .4em; border-top: 1px dashed var(--line); color: var(--muted);
+                         font-size: .92em; }
+
+/* formulas: Canvas's MathML, drawn by the browser; LaTeX source where there's nothing else */
+math { font-size: 1.1em; }
+math[display="block"] { margin: .6em 0; overflow-x: auto; }
+code.latex { font-family: "Cambria Math", "STIX Two Math", Cambria, serif; font-size: 1.02em; background: none;
+             padding: 0 .1em; white-space: pre-wrap; }

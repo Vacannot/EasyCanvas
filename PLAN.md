@@ -282,6 +282,19 @@ it in under 100 ms.
 
 ## Tier 3: the rest of the scope
 
+> **Status (2026-12-18): all four steps done.** Checked against real Canvas and in the browser:
+> - 3.1: 62 quizzes, 166 discussions (163 with threads) and 23 syllabi synced; a normal sync is still
+>   7–20 s.
+> - 3.2: groups with their members; the people list on request (EMI084: 112 people). Join and leave work
+>   against a fake Canvas, but none of your current groups can be joined, so they're untried on real
+>   Canvas (in "Waiting on you").
+> - 3.3: Office files and zips with the standard library only (decision 3). Real course files render in
+>   0.01–0.02 s; Excel dates show as dates.
+> - 3.4: every picture in finished-course pages now shows; teachers' own pictures are fetched through
+>   their page link. The only ones missing are files Canvas locks for students. Canvas's equation
+>   pictures carry MathML, so all 276 formulas in your pages are drawn by the browser, offline. Raw
+>   LaTeX almost never occurs, so KaTeX isn't needed (decision 4).
+
 ### 3.1 Syllabus, quizzes and discussions
 
 - **Syllabus tab:** `courses/:id?include[]=syllabus_body`, shown with 1.1.
@@ -399,8 +412,8 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
 |---|---|---|---|
 | 1 | When fetching a new version of a downloaded file, keep the old copy? | **Decided 2026-12-18: keep it**, renamed `<name> (old <date>)` | — |
 | 2 | Is "term started over a year ago = finished" right? | now (already used) | Yes, with "hide course" (1.7) for exceptions |
-| 3 | Allow packages (PyMuPDF etc.) for Office/PDF readers, or standard library only? | 3.3 | Standard library first; packages as an optional extra |
-| 4 | Copy a math library (KaTeX) into `web/`? | 3.4 | Yes, it's a static file, nothing to install |
+| 3 | Allow packages (PyMuPDF etc.) for Office/PDF readers, or standard library only? | 3.3 | **Standard library, done in 3.3.** Revisit only for old .doc/.ppt files or PDF text |
+| 4 | Copy a math library (KaTeX) into `web/`? | 3.4 | **Not needed:** Canvas's formulas come with MathML, which browsers draw themselves |
 | 5 | Which AI provider do you want working first? | 4.1 | OpenRouter free model, then Claude Code |
 | 6 | Should Upcoming include exams and other calendar events? GOAL.md leaves out the calendar *view*, but exam dates matter. | after tier 1 | Ask |
 

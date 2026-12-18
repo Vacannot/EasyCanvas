@@ -89,6 +89,11 @@ Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas 
 - Canvas answers in about 1 s per request (sometimes much slower), and answers occasionally stall mid-way:
   `canvas_api` now retries those. Per-file detail requests were most of a sync, so known files are asked
   about again only every 3 days (`sync.FILE_REFRESH`), downloaded ones on every sync.
+- Students get 403 from `group_categories` but can list `courses/:id/groups` and `users/self/groups`. All
+  current groups are `invitation_only` (teacher-assigned). `courses/:id/users` works but is slow for big
+  courses (1,588 people, 38 s), so it's fetched only on request.
+- Equation pictures carry MathML in `x-canvaslms-safe-mathml`. Files a teacher has locked give the API
+  `locked_for_user` and their preview link returns a 595-byte lock icon.
 - Course totals: `courses?include[]=total_scores` gives `computed_current_score` in the enrollment; courses
   with `hide_final_grades` give nothing (several Chalmers courses do).
 - External-tool tasks (Möbius) never get a submission state in Canvas. When they're locked and past due
@@ -131,6 +136,19 @@ _Last updated: 2026-12-18_
   - 2.5 `test_live.py` (86/86 ok), plain-language sync errors, a test that opens an old cache file,
     `canvas_api` retries answers that are cut off. Mac/Linux handled in code, not tried on a Mac.
   - 56 offline tests pass on Python 3.12 and 3.9.
+- **Tier 3 of PLAN.md, all steps (2026-12-18):**
+  - 3.1 Syllabus, classic quizzes (results refreshed every 12 h), discussions with threads (fetched again
+    only when the reply count or last reply changes). Tabs show only when a course has them. All searchable.
+  - 3.2 Groups (yours with members; joinable ones) and an on-request People tab. Join/Leave go through
+    `canvas_api.send` from `groups.py` only, behind a confirmation; a test fails if any other file calls
+    `.send(` or `urlopen`.
+  - 3.3 `office.py`: .docx/.pptx/.xlsx to HTML with zipfile + ElementTree (pictures as data: addresses,
+    size limits against zip bombs), then `content.clean`. Zip contents listed and opened one by one
+    (`/files/<id>/zip/<n>`, served like any download).
+  - 3.4 Equation pictures are replaced by their `x-canvaslms-safe-mathml` (cleaned by the same allowlist).
+    Teachers' own pictures (`users/N/files/M/preview?verifier=…`) give 403 in the API; `Files.remember_source`
+    keeps the page's link in memory and fetches from Canvas through it. The verifier never reaches the page.
+  - 68 offline tests pass on Python 3.12 and 3.9.
 - Git repository set up (branch `main`, no remote yet).
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
   user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
@@ -142,6 +160,10 @@ _Last updated: 2026-12-18_
   downloads.
 - "Show in folder" only opens the folder: the app never runs a downloaded file.
 - Requests marked `Sec-Fetch-Site: cross-site` are refused for `/api/` and `/files/`.
+- Office files are rendered with the standard library (decision 3) and math uses MathML, not KaTeX
+  (decision 4 no longer needed). Old .doc/.ppt/.xls files aren't shown in the app.
+- Group pages show "Join…" only for groups Canvas marks self-signup and not full; leaving is offered only for
+  groups that aren't teacher-assigned.
 
 **Next**
 PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put on hold by the user on
@@ -151,4 +173,5 @@ PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put o
    score is 100% by construction: check the file's date before trusting a score.
 2. (On hold) A classmate tries the first start on their own computer (and someone on a Mac), per PLAN.md 2.1's
    "Done when". Fix what they trip over.
-3. Tier 3 of [PLAN.md](PLAN.md). Keep PLAN.md's "Decisions the user needs to make" table up to date.
+3. Tier 4 of [PLAN.md](PLAN.md) (optional AI ranking): needs decision 5 (which provider first) from the user.
+   Keep PLAN.md's "Decisions the user needs to make" table up to date.

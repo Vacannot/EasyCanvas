@@ -132,6 +132,7 @@ class _Cleaner(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.base_url, self.resolve = base_url, resolve
         self.out, self.open_tags, self.dropping = [], [], []
+        self.depth = 0  # a cleaner inside a cleaner (formulas)
 
     # links and pictures
     def _href(self, value):
@@ -157,6 +158,10 @@ class _Cleaner(HTMLParser):
             return None
         if info["kind"] in ("equation", "url"):
             return info["url"] if info["url"].startswith("https://") or info["kind"] == "equation" else None
+        if info["kind"] == "file" and "verifier=" in value:
+            # a teacher's own file (users/N/files/M): Canvas lets page readers open it only through this
+            # link. resolve() may keep it on the server; it never goes into the cleaned HTML.
+            info["source"] = urljoin(self.base_url + "/", html.unescape(value))
         inside = self.resolve(info, "image") if self.resolve else None
         return inside  # a Canvas picture that the app can't fetch would only show as broken
 
@@ -165,6 +170,29 @@ class _Cleaner(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         self._start(tag, attrs, closed=True)
+
+    def _formula(self, a):
+        """Canvas's equation pictures carry the formula as MathML too: show that instead (the browser
+        draws it, offline, sharp at any size). Without MathML, keep the picture; without a usable picture,
+        show the LaTeX source. True if handled here."""
+        if "equation_image" not in (a.get("class") or "") and "/equation_images/" not in (a.get("src") or ""):
+            return False
+        mathml = a.get("x-canvaslms-safe-mathml") or ""
+        if "<math" in mathml and self.depth < 2:
+            inner = _Cleaner(self.base_url, None)
+            inner.depth = self.depth + 1
+            inner.feed(mathml)
+            out = inner.result()
+            if "<math" in out:
+                self.out.append(out)
+                return True
+        if self._src(a.get("src")):
+            return False  # no MathML: Canvas's picture of the formula (its alt text has the LaTeX)
+        latex = a.get("data-equation-content") or re.sub(r"^LaTeX:\s*", "", a.get("alt") or "")
+        if latex:
+            self.out.append(f'<code class="latex">{html.escape(latex, quote=False)}</code>')
+            return True
+        return False
 
     def _start(self, tag, attrs, closed):
         if self.dropping:
@@ -185,6 +213,8 @@ class _Cleaner(HTMLParser):
         if tag in _DROP_WITH_CONTENT:
             if not closed and tag not in _VOID:
                 self.dropping.append(tag)
+            return
+        if tag == "img" and self._formula(a):
             return
         if tag not in _TAGS:
             return  # unknown tag: drop the tag, keep its text
