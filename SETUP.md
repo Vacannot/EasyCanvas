@@ -2,8 +2,8 @@
 
 This lets the Claude desktop app read your own Chalmers Canvas courses: pages, files and pictures,
 assignments (with your grades and feedback), quizzes, discussions, announcements and the syllabus.
-It is read-only: it can't hand anything in, post, or change anything in Canvas. It uses your own Canvas
-token, which stays on your computer.
+It is read-only: it can't hand anything in, post, or change anything in Canvas, except joing and leave groups.
+It uses your own Canvas token, which stays on your computer.
 
 You need Windows, the Claude desktop app and Python 3.12.
 
@@ -17,6 +17,7 @@ You need Windows, the Claude desktop app and Python 3.12.
    ```
 
    Or download the 3.12 Windows installer from python.org (the big button there gives a newer version).
+
 2. **Unzip** this folder somewhere it can stay, for example in Documents. Keep `canvas-mcp` and
    `canvas-downloader` next to each other: the first uses the second.
 3. **Open PowerShell in `canvas-mcp`**: open that folder in File Explorer, click the address bar, type
@@ -40,6 +41,7 @@ You need Windows, the Claude desktop app and Python 3.12.
    Paste the token (nothing shows while you paste) and press Enter. It checks the token with Canvas and
    saves it in your user folder as `.canvas_token`. Never share the token: it can do anything your
    Canvas account can.
+
 7. **Add the server to Claude**. Open the Claude desktop app and sign in at least once before this step,
    so its settings folder exists. Then run:
 
@@ -50,6 +52,7 @@ You need Windows, the Claude desktop app and Python 3.12.
    It prints the settings file it changed, keeps your other Claude settings, and saves a backup first.
    If the Canvas tools don't show up after step 8, open Claude's Settings > Developer > Edit Config and
    check that it opens the same file.
+
 8. **Restart Claude fully**: right-click the Claude icon in the system tray (next to the clock, or under
    the ^ arrow) and choose **Quit**, then start Claude again. Closing the window isn't enough. The first
    time Claude uses each Canvas tool, it asks: click **Allow**.

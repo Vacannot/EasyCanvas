@@ -205,8 +205,12 @@ class Files:
         if not path:
             raise FileError("This file isn't downloaded.")
         if sys.platform == "win32":
-            subprocess.Popen(["explorer", f"/select,{path}"])
+            command = ["explorer", f"/select,{path}"]
         elif sys.platform == "darwin":
-            subprocess.Popen(["open", "-R", str(path)])
-        else:
-            subprocess.Popen(["xdg-open", str(path.parent)])
+            command = ["open", "-R", str(path)]
+        else:  # Linux and others: xdg-open comes with desktop systems, not always with minimal ones or WSL
+            command = ["xdg-open", str(path.parent)]
+        try:
+            subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            raise FileError(f"Couldn't open the folder on this computer. The file is in {path.parent}") from None

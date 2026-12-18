@@ -1,5 +1,5 @@
 #!/bin/bash
-# Double-click this file (Mac) or run it (Linux: ./start.command) to start the Canvas study app.
+# Double-click this file (Mac) or run it (Linux: bash start.command, see LINUX.md) to start the Canvas study app.
 # Keep the window open while you use the app.
 cd "$(dirname "$0")" || exit 1
 if command -v python3 >/dev/null 2>&1; then PY=python3

@@ -169,6 +169,8 @@ _Last updated: 2026-12-18_
   `server.py` (HTTP server, safety checks) out of `app.py`. UI: narrow/phone layout with a "Courses" drawer,
   focus rings, skip link, tab title per view, shortcuts (`/ u g [ ] Esc`), Appearance setting (system/light/
   dark, saved in the browser's localStorage; content frames get the same `data-theme`). 75 tests pass.
+- **Linux (2026-12-19):** `canvas-app/LINUX.md` guide; "Show in folder" gives a plain message with the
+  folder when `xdg-open` is missing (minimal systems, WSL). Not yet tried on a real Linux machine.
 - Git repository set up (branch `main`, no remote yet).
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
   user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.

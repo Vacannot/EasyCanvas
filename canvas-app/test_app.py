@@ -742,6 +742,21 @@ class FileTests(unittest.TestCase):
         path, ctype = self.files.picture(706, 1)
         self.assertEqual((path.suffix, ctype), (".svg", "image/svg+xml"))
 
+    def test_show_in_folder_per_system(self):
+        self.files.download(701)
+        path = self.files.local_path(701)
+        for platform, first in (("win32", "explorer"), ("darwin", "open"), ("linux", "xdg-open")):
+            with mock.patch("files.sys.platform", platform), mock.patch("files.subprocess.Popen") as popen:
+                self.files.reveal(701)
+            self.assertEqual(popen.call_args[0][0][0], first)
+        self.assertEqual(popen.call_args[0][0][1], str(path.parent), "Linux opens the folder")
+        # a Linux without xdg-open (minimal systems, WSL): a plain message with the folder, not a crash
+        with mock.patch("files.sys.platform", "linux"), \
+                mock.patch("files.subprocess.Popen", side_effect=FileNotFoundError("xdg-open")):
+            with self.assertRaises(FileError) as e:
+                self.files.reveal(701)
+        self.assertIn(str(path.parent), str(e.exception))
+
     def test_is_updated(self):
         self.assertTrue(is_updated({"size": 2, "modified_at": "a"}, {"size": 1, "modified_at": "a"}))
         self.assertTrue(is_updated({"size": 1, "modified_at": "b"}, {"size": 1, "modified_at": "a"}))

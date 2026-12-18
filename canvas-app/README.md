@@ -51,8 +51,9 @@ You need **Python 3.9 or newer** (free, from https://www.python.org/downloads/; 
 1. Get the whole `EasyCanvas` folder onto your computer and unzip it if it came as a zip. Keep its folders
    together: the app uses `canvas-downloader` next to it.
 2. Open `canvas-app` and double-click **`start.bat`** (Windows) or **`start.command`** (Mac; the first time,
-   right-click it and choose Open, because it's downloaded from the internet). A window opens: keep it open
-   while you use the app. Your browser opens the app.
+   right-click it and choose Open, because it's downloaded from the internet). On **Linux**, run
+   `bash start.command` in a terminal: see [LINUX.md](LINUX.md) for a step-by-step guide. A window opens:
+   keep it open while you use the app. Your browser opens the app.
 3. The app asks for a Canvas **access token** and shows how to make one (Canvas → Account → Settings →
    New access token). Paste it and press Connect.
 4. The first sync fetches all your courses: a few minutes. Your current courses show up as they arrive.
