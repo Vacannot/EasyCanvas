@@ -144,9 +144,11 @@ _Last updated: 2026-12-18_
 - Requests marked `Sec-Fetch-Site: cross-site` are refused for `/api/` and `/files/`.
 
 **Next**
-1. The user fills in `data/relevance_labels.json` (`python eval_relevance.py --draft` made it) so the rules
+PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put on hold by the user on
+2026-12-18). Keep it current: add to it, tick things off, and remind the user at the end of a session.
+1. (On hold) The user fills in `data/relevance_labels.json` (`python eval_relevance.py --draft` made it) so the rules
    can be measured against real answers, then tune `relevance.py` on the result. Until it's edited, the
    score is 100% by construction: check the file's date before trusting a score.
-2. A classmate tries the first start on their own computer (and someone on a Mac), per PLAN.md 2.1's
+2. (On hold) A classmate tries the first start on their own computer (and someone on a Mac), per PLAN.md 2.1's
    "Done when". Fix what they trip over.
 3. Tier 3 of [PLAN.md](PLAN.md). Keep PLAN.md's "Decisions the user needs to make" table up to date.

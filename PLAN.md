@@ -19,6 +19,21 @@ The rules in [AGENTS.md](AGENTS.md) apply to every step: standard library only (
 a package), the page reads only the cache, sync runs only at start and on Sync, read-only in Canvas except
 groups, the token never leaves Canvas requests, offline tests for everything new, and plain English.
 
+## Waiting on you (on hold, added 2026-12-18)
+
+Things only you can do. The app works without them, but these steps aren't finished until they're done.
+
+- [ ] **Relevance answers (1.4).** Open `canvas-app/data/relevance_labels.json`. For each of the 15 tasks,
+  keep only the names in `"right"` that really belong to the task and add any that are missing. Then run
+  `python canvas-app\eval_relevance.py` and pass the output on, so the rules can be tuned.
+- [ ] **A classmate's first start (2.1).** Zip the `EasyCanvas` folder (or push it somewhere they can
+  download it) and have a classmate go from download to their own courses without help. Note where they
+  get stuck. Ideally one of them uses a Mac (`start.command`), which hasn't been tried yet.
+- [ ] **Grades check (2.4).** Compare the app's Grades page with Canvas's Grades page for two courses.
+- [ ] **Join and leave a group (3.2).** None of your current courses has a group you can sign up for
+  yourself (they're all "teachers choose"). When one does, open the course's Groups tab, press Join…,
+  check in Canvas that you're in, then Leave… and check again. (The app asks before each change.)
+
 ## Where we were (2026-12-18, before tier 1)
 
 - Sync to a local SQLite cache: courses, tasks (status, grade, raw assignment JSON including

@@ -30,7 +30,8 @@ LIST_WORKERS = 4  # inside one course: its lists (tasks, modules, pages, files â
 
 # Raise this when a sync starts fetching more of each course, so finished courses get fetched once more.
 # 1: tasks. 2: modules, pages, files, announcements. 3: page text, links, your submissions.
-SYNC_VERSION = 3
+# 4: syllabus, quizzes, discussions. 5: groups.
+SYNC_VERSION = 5
 
 # Pages known only from modules have no "last changed" date until they're fetched, so their text is fetched
 # again when it's older than this (pages from the Pages list are fetched only when they change).
@@ -40,6 +41,9 @@ PAGE_REFRESH = timedelta(hours=12)
 # A file the cache already knows is asked about again only after this long, or on every sync if you've
 # downloaded it (so "updated in Canvas" is always right). New files are always asked about.
 FILE_REFRESH = timedelta(days=3)
+
+# Your results for each quiz are one request per quiz; they're asked for again after this long.
+QUIZ_REFRESH = timedelta(hours=12)
 
 EXCERPT_CHARS = 300  # announcement preview, as plain text
 
@@ -254,6 +258,64 @@ def file_row(course_id, f, folders, fetched_at=None):
 FILE_COLUMNS = list(file_row(0, {"id": 0}, {}))
 
 
+def quiz_row(course_id, q, position):
+    return {
+        "id": q["id"], "course_id": course_id, "title": q.get("title") or "Untitled quiz",
+        "quiz_type": q.get("quiz_type"), "description": q.get("description") or "",
+        "due_at": q.get("due_at"), "unlock_at": q.get("unlock_at"), "lock_at": q.get("lock_at"),
+        "time_limit": q.get("time_limit"), "allowed_attempts": q.get("allowed_attempts"),
+        "question_count": q.get("question_count"), "points": q.get("points_possible"),
+        "assignment_id": q.get("assignment_id"), "locked": int(bool(q.get("locked_for_user"))),
+        "html_url": q.get("html_url"), "position": position, "results": "[]", "results_at": None,
+    }
+
+
+# Groups anyone in the course may join themselves (the others are set up by teachers)
+JOINABLE = ("parent_context_auto_join", "parent_context_request")
+
+
+def group_rows(course_id, course_groups, my_groups, members):
+    """The course's groups, yours marked, with the members of yours. course_groups: Canvas's list for the
+    course (None if hidden); my_groups: users/self/groups; members: {group id: [names]}."""
+    mine = {g["id"]: g for g in my_groups or [] if g.get("course_id") == course_id}
+    groups = {g["id"]: g for g in course_groups or []}
+    groups.update({gid: g for gid, g in mine.items() if gid not in groups})
+    rows = []
+    for g in groups.values():
+        full = g.get("max_membership") and (g.get("members_count") or 0) >= g["max_membership"]
+        rows.append({
+            "id": g["id"], "course_id": course_id, "name": g.get("name") or f"Group {g['id']}",
+            "members_count": g.get("members_count") or 0, "max_membership": g.get("max_membership"),
+            "join_level": g.get("join_level"), "category_id": g.get("group_category_id"),
+            "mine": int(g["id"] in mine),
+            "joinable": int(g["id"] not in mine and g.get("join_level") in JOINABLE and not full),
+            "members": json.dumps(members.get(g["id"]) or []),
+        })
+    return rows
+
+
+def fetch_groups(get_many, course_id, course_groups, my_groups):
+    """group_rows, with the members of your groups fetched (a few requests)."""
+    mine = [g["id"] for g in my_groups or [] if g.get("course_id") == course_id]
+    results = get_many([f"groups/{gid}/users" for gid in mine])
+    members = {gid: sorted(u.get("name") or "" for u in r) for gid, r in zip(mine, results)
+               if not isinstance(r, CanvasError)}
+    return group_rows(course_id, course_groups, my_groups, members)
+
+
+def discussion_row(course_id, d):
+    author = d.get("author") or {}
+    return {
+        "id": d["id"], "course_id": course_id, "title": d.get("title") or "Untitled discussion",
+        "message": d.get("message") or "", "author": author.get("display_name") or d.get("user_name"),
+        "posted_at": d.get("posted_at") or d.get("created_at"), "last_reply_at": d.get("last_reply_at"),
+        "reply_count": d.get("discussion_subentry_count") or 0, "unread_count": d.get("unread_count") or 0,
+        "assignment_id": d.get("assignment_id"), "locked": int(bool(d.get("locked_for_user") or d.get("locked"))),
+        "pinned": int(bool(d.get("pinned"))), "html_url": d.get("html_url"),
+        "view": None, "view_key": f"{d.get('discussion_subentry_count') or 0}|{d.get('last_reply_at') or ''}",
+    }
+
+
 def announcement_row(course_id, a):
     text = content.text(a.get("message"))
     if len(text) > EXCERPT_CHARS:
@@ -345,6 +407,10 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
         "folders": lister(f"courses/{course_id}/folders"),
         "files": lister(f"courses/{course_id}/files", {"sort": "name"}),
         "announcements": lister(f"courses/{course_id}/discussion_topics", {"only_announcements": "true"}),
+        "course": lambda client: client.get(f"courses/{course_id}", {"include[]": ["syllabus_body"]}),
+        "quizzes": lister(f"courses/{course_id}/quizzes"),
+        "discussions": lister(f"courses/{course_id}/discussion_topics", {"order_by": "recent_activity"}),
+        "groups": lister(f"courses/{course_id}/groups"),
     })
 
     def area(name):
@@ -462,6 +528,62 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
         anns = []
     out["announcements"] = [announcement_row(course_id, a) for a in anns]
 
+    # Syllabus (most courses have one, some leave it empty)
+    info = lists["course"]
+    out["course_info"] = [{"course_id": course_id,
+                           "syllabus": "" if isinstance(info, CanvasError) else info.get("syllabus_body") or ""}]
+
+    # Quizzes (classic ones: New Quizzes are external tools and only show as tasks), with your results
+    try:
+        quizzes = area("quizzes")
+    except Closed:
+        quizzes = []
+    known_quizzes = known.get("quizzes") or {}
+    out["quizzes"], stale = [], []
+    for i, q in enumerate(quizzes):
+        row = quiz_row(course_id, q, i)
+        old = known_quizzes.get(q["id"])
+        if old and old.get("results_at") and now - datetime.fromtimestamp(old["results_at"], timezone.utc) < QUIZ_REFRESH:
+            row.update(results=old["results"], results_at=old["results_at"])
+        else:
+            stale.append(row)
+        out["quizzes"].append(row)
+    results = fetch_each("quizzes", [f"courses/{course_id}/quizzes/{r['id']}/submissions" for r in stale])
+    for row, r in zip(stale, results):
+        if isinstance(r, CanvasError):  # locked or closed: no results to show
+            row.update(results=(known_quizzes.get(row["id"]) or {}).get("results") or "[]", results_at=now.timestamp())
+            continue
+        keep = ("attempt", "score", "kept_score", "finished_at", "workflow_state", "time_spent")
+        row.update(results=json.dumps([{k: x.get(k) for k in keep} for x in r.get("quiz_submissions") or []]),
+                   results_at=now.timestamp())
+
+    # Discussions (not announcements), with their threads; a thread is fetched again only when it changed
+    try:
+        topics = [d for d in area("discussions") if not d.get("is_announcement")]
+    except Closed:
+        topics = []
+    known_threads = known.get("discussions") or {}
+    out["discussions"] = [discussion_row(course_id, d) for d in topics]
+    stale = []
+    for row in out["discussions"]:
+        old = known_threads.get(row["id"])
+        if old and old.get("view") is not None and old.get("view_key") == row["view_key"]:
+            row["view"] = old["view"]
+        else:
+            stale.append(row)
+    views = fetch_each("discussions", [f"courses/{course_id}/discussion_topics/{r['id']}/view" for r in stale])
+    for row, v in zip(stale, views):
+        # 403: the course wants you to post before you can read replies
+        row["view"] = "" if isinstance(v, CanvasError) else json.dumps(v)
+
+    # Groups: the course's, and yours (known["my_groups"], fetched once per sync for all courses)
+    try:
+        course_groups = area("groups")
+    except Closed:
+        course_groups = None
+    out["groups"] = fetch_groups(lambda paths: fetch_each("groups", paths), course_id, course_groups,
+                                 known.get("my_groups"))
+
     # What each task description, page and announcement links to (for "material for this task")
     links = []
     for a in assignments:
@@ -471,6 +593,8 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
         links += link_rows(course_id, "page", p["url"], p["body"], base_url)
     for a in anns:
         links += link_rows(course_id, "announcement", a["id"], a.get("message"), base_url)
+    for d in out["discussions"]:
+        links += link_rows(course_id, "discussion", d["id"], d["message"], base_url)
     out["links"] = links
     return out
 
@@ -514,6 +638,7 @@ class Syncer:
         self.base_url = base_url
         self._local = threading.local()
         self._lock = threading.Lock()
+        self._my_groups = []
         self.reset()
 
     def reset(self):
@@ -548,6 +673,11 @@ class Syncer:
         try:
             api = self.make_api()
             courses = fetch_courses(api, self.base_url)
+            try:
+                self._my_groups = api.get_all("users/self/groups")
+            except CanvasError as e:
+                log.warning("could not list your groups: %s", e)
+                self._my_groups = []
             self.cache.replace_courses(courses)
             synced = {c["id"]: c for c in self.cache.courses()}
             todo = [c["id"] for c in courses if not (c["finished"] and synced[c["id"]]["synced_at"]
@@ -615,7 +745,9 @@ class Syncer:
                 self._status["now"][course_id] = {"course": course, "stage": stage, "done": done, "total": total}
         try:
             files, downloaded = self.cache.file_versions(course_id)
-            known = {"pages": self.cache.page_versions(course_id), "files": files, "downloaded": downloaded}
+            known = {"pages": self.cache.page_versions(course_id), "files": files, "downloaded": downloaded,
+                     "quizzes": self.cache.quiz_versions(course_id),
+                     "discussions": self.cache.discussion_versions(course_id), "my_groups": self._my_groups}
             data = fetch_course(self._api(), course_id, self.base_url, known, self._get_many,
                                 progress=progress, run_all=self._run_all)
             self.cache.replace_course_data(course_id, data, SYNC_VERSION)

@@ -88,6 +88,70 @@ CREATE TABLE IF NOT EXISTS pages (
     fetched_at  REAL,                   -- when body was fetched
     PRIMARY KEY (course_id, url)
 );
+CREATE TABLE IF NOT EXISTS course_info (
+    course_id   INTEGER PRIMARY KEY,
+    syllabus    TEXT                    -- Canvas HTML
+);
+CREATE TABLE IF NOT EXISTS quizzes (
+    id               INTEGER PRIMARY KEY,  -- classic quizzes (practice quizzes and surveys too)
+    course_id        INTEGER NOT NULL,
+    title            TEXT NOT NULL,
+    quiz_type        TEXT,                 -- assignment, practice_quiz, graded_survey, survey
+    description      TEXT,                 -- Canvas HTML
+    due_at           TEXT,
+    unlock_at        TEXT,
+    lock_at          TEXT,
+    time_limit       INTEGER,              -- minutes
+    allowed_attempts INTEGER,              -- -1: as many as you like
+    question_count   INTEGER,
+    points           REAL,
+    assignment_id    INTEGER,              -- the task, for graded quizzes
+    locked           INTEGER NOT NULL DEFAULT 0,
+    html_url         TEXT,
+    position         INTEGER,
+    results          TEXT,                 -- JSON: your attempts
+    results_at       REAL
+);
+CREATE INDEX IF NOT EXISTS quizzes_by_course ON quizzes (course_id);
+CREATE TABLE IF NOT EXISTS discussions (
+    id             INTEGER PRIMARY KEY,
+    course_id      INTEGER NOT NULL,
+    title          TEXT NOT NULL,
+    message        TEXT,                   -- the prompt, Canvas HTML
+    author         TEXT,
+    posted_at      TEXT,
+    last_reply_at  TEXT,
+    reply_count    INTEGER NOT NULL DEFAULT 0,
+    unread_count   INTEGER NOT NULL DEFAULT 0,
+    assignment_id  INTEGER,                -- the task, for graded discussions
+    locked         INTEGER NOT NULL DEFAULT 0,
+    pinned         INTEGER NOT NULL DEFAULT 0,
+    html_url       TEXT,
+    view           TEXT,                   -- JSON: the thread (participants and replies); "" if Canvas won't show it
+    view_key       TEXT                    -- reply count and last reply, to tell when the thread changed
+);
+CREATE INDEX IF NOT EXISTS discussions_by_course ON discussions (course_id);
+CREATE TABLE IF NOT EXISTS groups (
+    id             INTEGER PRIMARY KEY,
+    course_id      INTEGER NOT NULL,
+    name           TEXT NOT NULL,
+    members_count  INTEGER NOT NULL DEFAULT 0,
+    max_membership INTEGER,
+    join_level     TEXT,                    -- parent_context_auto_join: anyone may join; invitation_only …
+    category_id    INTEGER,
+    mine           INTEGER NOT NULL DEFAULT 0,
+    joinable       INTEGER NOT NULL DEFAULT 0,
+    members        TEXT                     -- JSON list of names (only for your groups)
+);
+CREATE INDEX IF NOT EXISTS groups_by_course ON groups (course_id);
+CREATE TABLE IF NOT EXISTS people (
+    course_id     INTEGER NOT NULL,         -- fetched only when you ask (the lists are long and slow)
+    user_id       INTEGER NOT NULL,
+    name          TEXT NOT NULL,
+    sortable_name TEXT,
+    roles         TEXT,                     -- JSON list: Student, Teacher, TA …
+    PRIMARY KEY (course_id, user_id)
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS search USING fts5(
     kind UNINDEXED, course_id UNINDEXED, ref UNINDEXED, url UNINDEXED,  -- what a hit is, and where it opens
     title, body, place,                                                  -- what's searched
@@ -173,7 +237,8 @@ CREATE TABLE IF NOT EXISTS state (
 
 
 # tables with rows per course, replaced together on each sync of the course
-COURSE_TABLES = ("tasks", "modules", "module_items", "pages", "files", "announcements", "submissions", "links")
+COURSE_TABLES = ("tasks", "modules", "module_items", "pages", "files", "announcements", "submissions", "links",
+                 "course_info", "quizzes", "discussions", "groups")
 
 # columns added after the first version: (table, column, type), added to older cache files on start
 _NEWER_COLUMNS = (("course_sync", "sync_version", "INTEGER"), ("course_sync", "notes", "TEXT"),
@@ -211,8 +276,30 @@ def _index_course(db, course_id):
         rows.append(("file", f["id"], None, f["name"], "", place(("File", f["id"]), f["folder"])))
     for a in db.execute("SELECT id, title, message FROM announcements WHERE course_id = ?", (course_id,)):
         rows.append(("announcement", a["id"], None, a["title"], content.text(a["message"]), ""))
+    for q in db.execute("SELECT id, title, description, assignment_id FROM quizzes WHERE course_id = ?", (course_id,)):
+        if not q["assignment_id"]:  # graded quizzes are found as tasks already
+            rows.append(("quiz", q["id"], None, q["title"], content.text(q["description"]), ""))
+    for d in db.execute("SELECT id, title, message, view FROM discussions WHERE course_id = ?", (course_id,)):
+        replies = " ".join(content.text(e.get("message")) for e in _thread_entries(d["view"]))
+        rows.append(("discussion", d["id"], None, d["title"], f"{content.text(d['message'])} {replies}".strip(), ""))
+    for (syllabus,) in db.execute("SELECT syllabus FROM course_info WHERE course_id = ? AND syllabus != ''", (course_id,)):
+        rows.append(("syllabus", course_id, None, "Syllabus", content.text(syllabus), ""))
     db.executemany("INSERT INTO search (kind, course_id, ref, url, title, body, place) VALUES (?, ?, ?, ?, ?, ?, ?)",
                    [(kind, course_id, str(ref), url, title, body, where) for kind, ref, url, title, body, where in rows])
+
+
+def _thread_entries(view):
+    """Every reply in a stored discussion thread, nested ones too."""
+    try:
+        todo = list((json.loads(view) or {}).get("view") or []) if view else []
+    except ValueError:
+        return []
+    out = []
+    while todo:
+        e = todo.pop(0)
+        out.append(e)
+        todo.extend(e.get("replies") or [])
+    return out
 
 
 def search_query(text):
@@ -273,7 +360,7 @@ class Cache:
         with self.connect() as db:
             keep = [c["id"] for c in courses]
             marks = ",".join("?" * len(keep)) or "NULL"
-            for table in COURSE_TABLES:
+            for table in COURSE_TABLES + ("people",):
                 db.execute(f"DELETE FROM {table} WHERE course_id NOT IN ({marks})", keep)
             db.execute(f"DELETE FROM course_sync WHERE course_id NOT IN ({marks})", keep)
             db.execute(f"DELETE FROM courses WHERE id NOT IN ({marks})", keep)
@@ -359,6 +446,14 @@ class Cache:
                       "FROM files WHERE course_id = ? ORDER BY folder COLLATE NOCASE, name COLLATE NOCASE")
             anns = q("SELECT id, title, posted_at, author, excerpt, html_url FROM announcements "
                      "WHERE course_id = ? ORDER BY posted_at DESC")
+            quizzes = q("SELECT id, title, quiz_type, due_at, unlock_at, lock_at, time_limit, allowed_attempts, "
+                        "question_count, points, assignment_id, locked, results FROM quizzes WHERE course_id = ? "
+                        "ORDER BY position")
+            discussions = q("SELECT id, title, author, posted_at, last_reply_at, reply_count, unread_count, "
+                            "assignment_id, locked, pinned FROM discussions WHERE course_id = ? "
+                            "ORDER BY pinned DESC, COALESCE(last_reply_at, posted_at) DESC")
+            has_syllabus = bool(db.execute("SELECT 1 FROM course_info WHERE course_id = ? AND syllabus != ''",
+                                           (course_id,)).fetchone())
         by_module = {m["id"]: m for m in modules}
         for m in modules:
             m["items"] = []
@@ -375,7 +470,13 @@ class Cache:
             row["locked"] = bool(row["locked"])
         for p in pages:
             p["front_page"] = bool(p["front_page"])
-        return {"modules": modules, "pages": pages, "files": files, "announcements": anns}
+        for q in quizzes:
+            q["locked"] = bool(q["locked"])
+            q["results"] = json.loads(q["results"] or "[]")
+        for d in discussions:
+            d["locked"], d["pinned"] = bool(d["locked"]), bool(d["pinned"])
+        return {"modules": modules, "pages": pages, "files": files, "announcements": anns, "quizzes": quizzes,
+                "discussions": discussions, "has_syllabus": has_syllabus, "groups": self.groups(course_id)}
 
     def announcements(self, since=None, limit=50):
         """Announcements of courses that aren't finished, newest first."""
@@ -431,6 +532,81 @@ class Cache:
             rows = db.execute("SELECT * FROM files WHERE course_id = ?", (course_id,)).fetchall()
             downloaded = {r[0] for r in db.execute("SELECT file_id FROM downloads WHERE course_id = ?", (course_id,))}
         return {r["id"]: dict(r) for r in rows}, downloaded
+
+    def quiz_versions(self, course_id):
+        """{quiz id: {"results", "results_at"}}, so sync can skip results it fetched recently."""
+        with self.connect() as db:
+            return {r["id"]: dict(r) for r in db.execute(
+                "SELECT id, results, results_at FROM quizzes WHERE course_id = ?", (course_id,))}
+
+    def discussion_versions(self, course_id):
+        """{discussion id: {"view", "view_key"}}, so sync fetches a thread only when it changed."""
+        with self.connect() as db:
+            return {r["id"]: dict(r) for r in db.execute(
+                "SELECT id, view, view_key FROM discussions WHERE course_id = ?", (course_id,))}
+
+    def groups(self, course_id=None):
+        """Groups of one course, or yours in every course; yours first."""
+        where, args = ("g.course_id = ?", (course_id,)) if course_id else ("g.mine = 1", ())
+        with self.connect() as db:
+            rows = db.execute(f"SELECT g.*, c.name AS course_name FROM groups g JOIN courses c ON c.id = g.course_id "
+                              f"WHERE {where} ORDER BY g.mine DESC, c.finished, g.name COLLATE NOCASE", args).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d.update(mine=bool(d["mine"]), joinable=bool(d["joinable"]), members=json.loads(d["members"] or "[]"))
+            out.append(d)
+        return out
+
+    def group(self, group_id):
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM groups WHERE id = ?", (group_id,)).fetchone()
+        return dict(row) if row else None
+
+    def replace_groups(self, course_id, rows):
+        """After joining or leaving: one course's groups, in one transaction."""
+        with self.connect() as db:
+            db.execute("DELETE FROM groups WHERE course_id = ?", (course_id,))
+            if rows:
+                cols = list(rows[0])
+                db.executemany(f"INSERT OR REPLACE INTO groups ({', '.join(cols)}) "
+                               f"VALUES ({', '.join(':' + c for c in cols)})", rows)
+
+    def people(self, course_id):
+        with self.connect() as db:
+            rows = db.execute("SELECT user_id, name, sortable_name, roles FROM people WHERE course_id = ? "
+                              "ORDER BY sortable_name COLLATE NOCASE", (course_id,)).fetchall()
+            fetched = db.execute("SELECT value FROM state WHERE key = ?", (f"people:{course_id}",)).fetchone()
+        return [dict(r, roles=json.loads(r["roles"] or "[]")) for r in rows], (float(fetched[0]) if fetched else None)
+
+    def replace_people(self, course_id, rows):
+        with self.connect() as db:
+            db.execute("DELETE FROM people WHERE course_id = ?", (course_id,))
+            db.executemany("INSERT OR REPLACE INTO people (course_id, user_id, name, sortable_name, roles) "
+                           "VALUES (:course_id, :user_id, :name, :sortable_name, :roles)", rows)
+            db.execute("INSERT OR REPLACE INTO state (key, value) VALUES (?, ?)", (f"people:{course_id}", str(time.time())))
+
+    def syllabus(self, course_id):
+        with self.connect() as db:
+            row = db.execute("SELECT syllabus FROM course_info WHERE course_id = ?", (course_id,)).fetchone()
+        return row["syllabus"] if row else None
+
+    def quiz(self, quiz_id):
+        with self.connect() as db:
+            row = db.execute("SELECT q.*, c.name AS course_name FROM quizzes q JOIN courses c ON c.id = q.course_id "
+                             "WHERE q.id = ?", (quiz_id,)).fetchone()
+        return dict(row) if row else None
+
+    def quiz_for_task(self, assignment_id):
+        with self.connect() as db:
+            row = db.execute("SELECT id FROM quizzes WHERE assignment_id = ?", (assignment_id,)).fetchone()
+        return self.quiz(row["id"]) if row else None
+
+    def discussion(self, discussion_id):
+        with self.connect() as db:
+            row = db.execute("SELECT d.*, c.name AS course_name FROM discussions d JOIN courses c "
+                             "ON c.id = d.course_id WHERE d.id = ?", (discussion_id,)).fetchone()
+        return dict(row) if row else None
 
     def page(self, course_id, url):
         with self.connect() as db:

@@ -40,6 +40,7 @@ class FakeCanvas:
     def __init__(self, data):
         self.data = data
         self.calls = []
+        self.writes = []  # changes the app asked Canvas to make
 
     def get(self, path, params=None):
         self.calls.append(path)
@@ -51,12 +52,27 @@ class FakeCanvas:
         return value
 
     def get_all(self, path, params=None):
-        key = path + ("?completed" if (params or {}).get("enrollment_state") == "completed" else "")
+        params = params or {}
+        key = path + ("?completed" if params.get("enrollment_state") == "completed" else "")
+        if path.endswith("discussion_topics") and "only_announcements" not in params:
+            key = path + "?discussions"  # the same address lists discussions without the parameter
         self.calls.append(key)
         value = self.data.get(key, [])
         if isinstance(value, Exception):
             raise value
         return value
+
+    def send(self, method, path, data=None):
+        self.writes.append((method, path, data))
+        mine = self.data.setdefault("users/self/groups", [])
+        gid = int(path.split("/")[1])
+        if method == "POST":
+            group = next(g for g in self.data["courses/1/groups"] if g["id"] == gid)
+            mine.append(dict(group, members_count=group["members_count"] + 1))
+            self.data[f"groups/{gid}/users"] = [{"name": "Me"}]
+        else:
+            mine[:] = [g for g in mine if g["id"] != gid]
+        return {}
 
     def download(self, url, dest, size=None):
         self.calls.append("download " + url)
@@ -109,6 +125,40 @@ def canvas_data():
                  "content_details": {"due_at": "2026-12-20T22:59:00Z", "points_possible": 10}},
             ]},
             {"id": 502, "name": "Week 2", "position": 2, "items_count": 1},  # big module: items come separately
+        ],
+        "courses/1": {"id": 1, "syllabus_body": '<h2>Grading</h2><p>See <a href="/courses/1/quizzes/41">the warm-up</a>.</p>'},
+        "courses/1/quizzes": [
+            {"id": 41, "title": "Warm-up quiz", "quiz_type": "practice_quiz", "question_count": 5, "allowed_attempts": -1,
+             "points_possible": 5, "description": "<p>Practice on vectors</p>"},
+            {"id": 42, "title": "Graded quiz", "quiz_type": "assignment", "assignment_id": 11, "time_limit": 30,
+             "points_possible": 10},
+        ],
+        "courses/1/quizzes/41/submissions": {"quiz_submissions": [
+            {"attempt": 2, "score": 4, "kept_score": 4, "finished_at": "2026-11-02T10:00:00Z", "workflow_state": "complete"}]},
+        "courses/1/discussion_topics?discussions": [
+            {"id": 61, "title": "Questions about vectors", "message": "<p>Ask here</p>", "author": {"display_name": "Teacher"},
+             "discussion_subentry_count": 2, "last_reply_at": "2026-11-03T09:00:00Z", "unread_count": 1},
+            {"id": 62, "title": "Post first", "message": "<p>Introduce yourself</p>", "discussion_subentry_count": 4},
+        ],
+        "courses/1/discussion_topics/61/view": {
+            "participants": [{"id": 5, "display_name": "Ada <script>"}, {"id": 6, "display_name": "Bo"}],
+            "view": [{"id": 1, "user_id": 5, "message": "<p>What is a basis?</p>", "created_at": "2026-11-02T08:00:00Z",
+                      "replies": [{"id": 2, "user_id": 6, "message": "<p>A spanning set, independent.</p>",
+                                   "created_at": "2026-11-03T09:00:00Z"}]}]},
+        "courses/1/discussion_topics/62/view": CanvasError(403, "x", "post first"),
+        "users/self/groups": [{"id": 71, "name": "Lab group 3", "course_id": 1, "members_count": 2,
+                               "join_level": "invitation_only"}],
+        "groups/71/users": [{"name": "Bo"}, {"name": "Ada"}],
+        "courses/1/groups": [
+            {"id": 71, "name": "Lab group 3", "members_count": 2, "join_level": "invitation_only"},
+            {"id": 72, "name": "Project team A", "course_id": 1, "members_count": 1, "max_membership": 4,
+             "join_level": "parent_context_auto_join"},
+            {"id": 73, "name": "Project team B", "members_count": 4, "max_membership": 4,
+             "join_level": "parent_context_auto_join"},
+        ],
+        "courses/1/users": [
+            {"id": 5, "name": "Ada Lovelace", "sortable_name": "Lovelace, Ada", "enrollments": [{"type": "StudentEnrollment"}]},
+            {"id": 6, "name": "Teach Er", "sortable_name": "Er, Teach", "enrollments": [{"type": "TeacherEnrollment"}]},
         ],
         "courses/1/modules/502/items": [
             {"id": 603, "position": 1, "title": "Reading guide", "type": "Page", "page_url": "reading-guide",
@@ -348,7 +398,7 @@ class SyncTests(unittest.TestCase):
         seen = []
         sync.fetch_course(self.fake, 1, BASE, progress=lambda stage, done=0, total=0: seen.append((stage, done, total)))
         stages = [x[0] for x in seen]
-        self.assertEqual(sorted(set(stages), key=stages.index), ["course lists", "pages", "files"])
+        self.assertEqual(sorted(set(stages), key=stages.index), ["course lists", "pages", "files", "quizzes", "discussions", "groups"])
         self.assertIn(("files", 3, 3), seen, "701, 703 and 704 asked about one by one")
         self.syncer.run()
         self.assertEqual(self.syncer.status()["now"], [], "nothing left in progress")
@@ -420,6 +470,50 @@ class SyncTests(unittest.TestCase):
         with self.cache.connect() as db:
             db.execute("DELETE FROM search")
         self.assertTrue(Cache(self.cache.path).search("rules"), "built when the cache is opened")
+
+    def test_syllabus_quizzes_discussions(self):
+        self.syncer.run()
+        self.assertIn("Grading", self.cache.syllabus(1))
+        m = self.cache.material(1)
+        self.assertTrue(m["has_syllabus"])
+        self.assertEqual([q["title"] for q in m["quizzes"]], ["Warm-up quiz", "Graded quiz"])
+        self.assertEqual(m["quizzes"][0]["results"][0]["kept_score"], 4)
+        self.assertEqual(self.cache.quiz_for_task(11)["id"], 42)
+        self.assertEqual([d["title"] for d in m["discussions"]], ["Questions about vectors", "Post first"])
+        self.assertEqual(self.cache.discussion(62)["view"], "", "Canvas hides replies until you post")
+        self.assertTrue(self.cache.search("basis"), "replies are searchable")
+        self.assertEqual(self.cache.search("syllabus grading")[0]["kind"], "syllabus")
+        # the next sync asks only for what may have changed
+        before = (self.fake.calls.count("courses/1/discussion_topics/61/view"),
+                  self.fake.calls.count("courses/1/quizzes/41/submissions"))
+        self.syncer.run()
+        self.assertEqual((self.fake.calls.count("courses/1/discussion_topics/61/view"),
+                          self.fake.calls.count("courses/1/quizzes/41/submissions")), before)
+        self.fake.data["courses/1/discussion_topics?discussions"][0]["discussion_subentry_count"] = 3  # a new reply
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/1/discussion_topics/61/view"), before[0] + 1)
+
+    def test_groups(self):
+        self.syncer.run()
+        groups = {g["id"]: g for g in self.cache.groups(1)}
+        self.assertTrue(groups[71]["mine"])
+        self.assertEqual(groups[71]["members"], ["Ada", "Bo"])
+        self.assertTrue(groups[72]["joinable"])
+        self.assertFalse(groups[73]["joinable"], "full")
+        self.assertFalse(groups[71]["joinable"], "teachers choose")
+        self.assertEqual(self.fake.writes, [], "a sync never changes anything in Canvas")
+
+    def test_no_other_code_sends_changes(self):
+        """Joining and leaving groups (groups.py) are the only changes the app may make in Canvas."""
+        here = Path(__file__).parent
+        for path in here.glob("*.py"):
+            if path.name in ("test_app.py", "groups.py"):
+                continue
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn(".send(", text, f"{path.name} must not send changes to Canvas")
+            self.assertNotIn("urlopen", text, f"{path.name} must use the Canvas client")
+        sends = Path(here / "groups.py").read_text(encoding="utf-8").count(".send(")
+        self.assertEqual(sends, 2, "join and leave only")
 
     def test_closed_external_tool(self):
         from datetime import datetime, timezone
@@ -664,7 +758,8 @@ class ServerTests(unittest.TestCase):
         cls.syncer = Syncer(cls.cache, lambda: cls.fake, BASE)
         cls.syncer.run()
         cls.files = Files(cls.cache, lambda: cls.fake, Path(cls.tmp.name) / "data")
-        cls.app = app_module.App(cls.cache, cls.syncer, 0, cls.files, BASE)
+        from groups import Groups
+        cls.app = app_module.App(cls.cache, cls.syncer, 0, cls.files, BASE, Groups(cls.cache, lambda: cls.fake))
         cls.server = app_module.make_server(cls.app)
         cls.base = f"http://127.0.0.1:{cls.app.port}"
         threading.Thread(target=cls.server.serve_forever, daemon=True).start()
@@ -675,8 +770,13 @@ class ServerTests(unittest.TestCase):
         cls.server.server_close()
         cls.tmp.cleanup()
 
-    def request(self, path, method="GET", headers=None):
-        req = urllib.request.Request(self.base + path, method=method, headers=headers or {})
+    def post(self, path, body):
+        status, _, raw = self.request(path, "POST", {"X-Canvas-App": "1", "Content-Type": "application/json"},
+                                      json.dumps(body).encode())
+        return status, json.loads(raw)
+
+    def request(self, path, method="GET", headers=None, data=None):
+        req = urllib.request.Request(self.base + path, method=method, headers=headers or {}, data=data)
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # straight to 127.0.0.1
         try:
             with opener.open(req, timeout=10) as resp:
@@ -694,6 +794,46 @@ class ServerTests(unittest.TestCase):
     def test_no_files_outside_web(self):
         for path in ("/../app.py", "/%2e%2e/app.py", "/nope.html"):
             self.assertEqual(self.request(path)[0], 404, path)
+
+    def test_quiz_discussion_syllabus_api(self):
+        q = json.loads(self.request("/api/quiz?id=41")[2])
+        self.assertEqual((q["title"], q["results"][0]["score"]), ("Warm-up quiz", 4))
+        self.assertIn("Practice on vectors", q["description"])
+        d = json.loads(self.request("/api/discussion?id=61")[2])
+        self.assertIn("What is a basis?", d["thread"])
+        self.assertIn("Ada &lt;script&gt;", d["thread"], "names are escaped")
+        self.assertNotIn("<script", d["thread"])
+        self.assertTrue(json.loads(self.request("/api/discussion?id=62")[2])["thread_hidden"])
+        syl = json.loads(self.request("/api/syllabus?course_id=1")[2])["html"]
+        self.assertIn('href="/#/quiz/41"', syl, "links to a quiz open it in the app")
+        task = json.loads(self.request("/api/task?id=11")[2])
+        self.assertEqual(task["quiz"]["id"], 42)
+        self.assertEqual(self.request("/api/quiz?id=999")[0], 404)
+
+    def test_join_and_leave_group(self):
+        self.assertEqual(self.request("/api/group", "POST", {"X-Canvas-App": "1"})[0], 400, "nothing asked")
+        status, out = self.post("/api/group", {"group_id": 72, "action": "join"})
+        self.assertEqual(status, 400, "the page must confirm")
+        status, out = self.post("/api/group", {"group_id": 73, "action": "join", "confirm": True})
+        self.assertEqual(status, 409, "a full group")
+        self.assertEqual(self.fake.writes, [])
+        status, out = self.post("/api/group", {"group_id": 72, "action": "join", "confirm": True})
+        self.assertEqual((status, out["group"]["mine"]), (200, 1))
+        self.assertEqual(self.fake.writes, [("POST", "groups/72/memberships", {"user_id": "self"})])
+        status, out = self.post("/api/group", {"group_id": 72, "action": "leave", "confirm": True})
+        self.assertEqual((status, out["group"]["mine"]), (200, 0))
+        self.assertEqual(self.fake.writes[-1], ("DELETE", "groups/72/memberships/self", None))
+        self.assertEqual(self.post("/api/group", {"group_id": 72, "action": "leave", "confirm": True})[0], 409,
+                         "not in it any more")
+
+    def test_people(self):
+        self.assertIsNone(json.loads(self.request("/api/people?course_id=1")[2])["fetched_at"])
+        status, out = self.post("/api/people/fetch", {"course_id": 1})
+        self.assertEqual((status, out["count"]), (200, 2))
+        people = json.loads(self.request("/api/people?course_id=1")[2])
+        self.assertEqual([(p["name"], p["roles"]) for p in people["people"]],
+                         [("Teach Er", ["Teacher"]), ("Ada Lovelace", ["Student"])])
+        self.assertTrue(people["fetched_at"])
 
     def test_search_api(self):
         out = json.loads(self.request("/api/search?q=lecture")[2])

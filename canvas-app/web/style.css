@@ -162,3 +162,11 @@ body.setup-mode .search { visibility: hidden; }
 .grades-table td { padding: .35rem .5rem; border-bottom: 1px solid var(--line); }
 .grades-table .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .finished-grades > summary { cursor: pointer; color: var(--muted); margin: 1rem 0; }
+
+/* ---------- groups and people ---------- */
+.members { font-size: .85rem; margin-top: .2rem; }
+.task .name .badge { margin-left: .5rem; vertical-align: middle; }
+.people-filter { width: 100%; max-width: 24rem; padding: .4rem .7rem; font: inherit; margin: .3rem 0 .8rem;
+                 border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); }
+.people { list-style: none; padding: 0; margin: 0; max-width: 40rem; columns: 2 18rem; }
+.people li { display: flex; justify-content: space-between; gap: .6rem; padding: .2rem 0; break-inside: avoid; }

@@ -203,6 +203,37 @@ class Canvas:
                     raise CanvasError("network error", _clean(url), f"the answer was cut off ({e})") from None
                 time.sleep(2 ** attempt)
 
+    def send(self, method, path, data=None):
+        """A request that changes something in Canvas (POST, PUT or DELETE): sent once, never retried, and
+        never redirected. Only the study app's group join/leave uses it; everything else here only reads."""
+        if method not in ("POST", "PUT", "DELETE"):
+            raise ValueError(f"send() is for changes, not {method}")
+        url = self.url(path)
+        if urlparse(url).netloc.lower() != self.host:
+            raise ValueError("changes are only ever sent to Canvas itself")
+        headers = {"User-Agent": "canvas-course-downloader/1.0", "Accept": "application/json"}
+        if self._token:
+            headers["Authorization"] = "Bearer " + self._token
+        if self._cookies:
+            headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
+        body = urlencode(data or {}, doseq=True).encode() if data is not None else None
+        if body is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            resp = self._opener.open(req, timeout=self.timeout)
+        except urllib.error.HTTPError as e:
+            resp = e
+        except (urllib.error.URLError, OSError) as e:
+            raise CanvasError("network error", _clean(url), str(e)) from None
+        with resp:
+            code, text = resp.getcode(), resp.read().decode("utf-8", "replace")
+        if code == 401 and any(m in text.lower() for m in _SIGNED_OUT):
+            raise SignInError(f"Canvas no longer accepts the sign-in ({_detail(text) or 'HTTP 401'})")
+        if code >= 300:
+            raise CanvasError(code, _clean(url), _detail(text))
+        return _parse(text.encode()) if text.strip() else {}
+
     def get(self, path, params=None):
         url = self.url(path)
         if params:

@@ -13,6 +13,7 @@ if sys.version_info < (3, 9):
     sys.exit("The Canvas study app needs Python 3.9 or newer. Get it from https://www.python.org/downloads/")
 
 import argparse  # noqa: E402  (after the version check, so old Pythons get a clear message)
+import html
 import json
 import logging
 import mimetypes
@@ -29,6 +30,7 @@ import relevance
 import settings
 from cache import Cache
 from files import FileError, Files, view_kind
+from groups import GroupError, Groups
 from settings import SetupError
 from sync import Syncer
 
@@ -49,9 +51,10 @@ def _int(query, name):
 
 
 class App:
-    def __init__(self, cache, syncer, port, files=None, base_url=None):
+    def __init__(self, cache, syncer, port, files=None, base_url=None, groups=None):
         self.cache, self.syncer, self.port = cache, syncer, port
         self.files = files
+        self.groups = groups
         self.base_url = base_url or settings.BASE_URL
 
     # ---------- Canvas HTML ----------
@@ -86,7 +89,12 @@ class App:
                 return f"/#/course/{info['course_id']}/page/{quote(info['url'], safe='')}"
             if kind in ("assignment", "quiz", "discussion"):
                 task = cache.find_task(kind, info["id"])
-                return f"/#/task/{task}" if task else None
+                if task:
+                    return f"/#/task/{task}"
+                if kind == "quiz" and cache.quiz(info["id"]):
+                    return f"/#/quiz/{info['id']}"
+                if kind == "discussion" and cache.discussion(info["id"]):
+                    return f"/#/discussion/{info['id']}"
             return None
         return resolve
 
@@ -177,6 +185,91 @@ class App:
         out["html"] = self.clean(page["body"] or "")
         return HTTPStatus.OK, out
 
+    def api_groups(self, query, body=None):
+        return HTTPStatus.OK, {"groups": self.cache.groups(_int(query, "course_id"))}
+
+    def api_people(self, query, body=None):
+        course = _int(query, "course_id")
+        if course is None:
+            return HTTPStatus.BAD_REQUEST, {"error": "course_id must be a number"}
+        people, fetched_at = self.cache.people(course)
+        return HTTPStatus.OK, {"people": people, "fetched_at": fetched_at}
+
+    def api_fetch_people(self, query, body=None):
+        course = (body or {}).get("course_id")
+        if not isinstance(course, int) or not self.groups:
+            return HTTPStatus.BAD_REQUEST, {"error": "course_id must be a number"}
+        try:
+            count = self.groups.fetch_people(course)
+        except GroupError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+        return HTTPStatus.OK, {"count": count}
+
+    def api_group(self, query, body=None):
+        """Join or leave a group: one of the two changes the app makes in Canvas. The page asks first."""
+        body = body or {}
+        group_id, act = body.get("group_id"), body.get("action")
+        if not isinstance(group_id, int) or act not in ("join", "leave") or body.get("confirm") is not True:
+            return HTTPStatus.BAD_REQUEST, {"error": "need group_id, action (join or leave) and confirm: true"}
+        if not self.groups:
+            return HTTPStatus.BAD_REQUEST, {"error": "groups are not available"}
+        try:
+            group = self.groups.join(group_id) if act == "join" else self.groups.leave(group_id)
+        except GroupError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+        return HTTPStatus.OK, {"ok": True, "group": group}
+
+    def api_syllabus(self, query, body=None):
+        course = _int(query, "course_id")
+        html = self.cache.syllabus(course) if course is not None else None
+        return HTTPStatus.OK, {"course_id": course, "html": self.clean(html or "")}
+
+    def quiz_out(self, q):
+        keep = ("id", "course_id", "course_name", "title", "quiz_type", "due_at", "unlock_at", "lock_at", "time_limit",
+                "allowed_attempts", "question_count", "points", "assignment_id", "html_url")
+        out = {k: q.get(k) for k in keep}
+        out.update(locked=bool(q["locked"]), results=json.loads(q["results"] or "[]"),
+                   description=self.clean(q["description"] or ""))
+        return out
+
+    def api_quiz(self, query, body=None):
+        q = self.cache.quiz(_int(query, "id") or -1)
+        if not q:
+            return HTTPStatus.NOT_FOUND, {"error": "This quiz isn't in the app. Sync, then try again."}
+        out = self.quiz_out(q)
+        out["task_id"] = q["assignment_id"] if q["assignment_id"] and self.cache.task(q["assignment_id"]) else None
+        return HTTPStatus.OK, out
+
+    def thread_html(self, view):
+        """A discussion thread as one cleaned HTML document: each reply with its author and date."""
+        data = json.loads(view) if view else {}
+        names = {p.get("id"): p.get("display_name") for p in data.get("participants") or []}
+
+        def entry(e, depth):
+            if e.get("deleted"):
+                body = '<p class="deleted">(deleted)</p>'
+            else:
+                body = self.clean(e.get("message") or "")
+            who = html.escape(names.get(e.get("user_id")) or "Someone")
+            when = html.escape((e.get("created_at") or "")[:16].replace("T", " "))
+            replies = "".join(entry(r, depth + 1) for r in e.get("replies") or [])
+            return (f'<div class="entry"><p class="who"><b>{who}</b> <span>{when}</span></p>{body}'
+                    + (f'<div class="replies">{replies}</div>' if replies else "") + "</div>")
+        return "".join(entry(e, 0) for e in data.get("view") or [])
+
+    def api_discussion(self, query, body=None):
+        d = self.cache.discussion(_int(query, "id") or -1)
+        if not d:
+            return HTTPStatus.NOT_FOUND, {"error": "This discussion isn't in the app. Sync, then try again."}
+        keep = ("id", "course_id", "course_name", "title", "author", "posted_at", "last_reply_at", "reply_count",
+                "unread_count", "assignment_id", "html_url")
+        out = {k: d[k] for k in keep}
+        out.update(locked=bool(d["locked"]), message=self.clean(d["message"] or ""),
+                   thread_hidden=d["view"] == "" and d["reply_count"] > 0,
+                   thread=self.thread_html(d["view"]) if d["view"] else "",
+                   task_id=d["assignment_id"] if d["assignment_id"] and self.cache.task(d["assignment_id"]) else None)
+        return HTTPStatus.OK, out
+
     def api_task(self, query, body=None):
         task = self.cache.task(_int(query, "id") or -1)
         if not task:
@@ -197,6 +290,10 @@ class App:
             "ratings": [{"id": r.get("id"), "description": r.get("description") or "", "points": r.get("points"),
                          "long_description": r.get("long_description") or ""} for r in c.get("ratings") or []],
         } for c in raw.get("rubric") or []]
+        quiz = self.cache.quiz_for_task(task["id"])  # a graded quiz is also a task
+        out["quiz"] = self.quiz_out(quiz) if quiz else None
+        if task["kind"] == "discussion" and task["discussion_id"] and self.cache.discussion(task["discussion_id"]):
+            out["discussion_view"] = task["discussion_id"]
         assessment = sub.get("rubric_assessment") or {}
         out["submission"] = {
             "state": sub.get("workflow_state"), "submitted_at": sub.get("submitted_at"), "late": bool(sub.get("late")),
@@ -284,9 +381,11 @@ class App:
            "/api/material": api_material, "/api/announcements": api_announcements,
            "/api/announcement": api_announcement, "/api/page": api_page, "/api/task": api_task,
            "/api/file": api_file, "/api/updated": api_updated, "/api/hidden": api_hidden,
-           "/api/search": api_search}
+           "/api/search": api_search, "/api/syllabus": api_syllabus, "/api/quiz": api_quiz,
+           "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people}
     POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide,
-            "/api/setup": api_setup, "/api/forget": api_forget}
+            "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
+            "/api/people/fetch": api_fetch_people}
 
 
 _FILE_ROUTE = re.compile(r"^/files/(\d+)/(view|image)$")
@@ -459,7 +558,7 @@ def main(argv=None):
     cache = Cache(settings.DB_PATH)
     syncer = Syncer(cache, settings.canvas, settings.BASE_URL)
     files = Files(cache, settings.canvas, settings.DATA_DIR)
-    app = App(cache, syncer, args.port, files, settings.BASE_URL)
+    app = App(cache, syncer, args.port, files, settings.BASE_URL, Groups(cache, settings.canvas))
     url = f"http://127.0.0.1:{args.port}/"
     try:
         server = make_server(app)
