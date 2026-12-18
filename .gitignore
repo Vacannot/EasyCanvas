@@ -14,9 +14,6 @@ __pycache__/
 .venv/
 venv/
 
-# the old project, kept outside git until it's sorted
-previous-work/
-
 # editor and OS files
 .vscode/
 .idea/

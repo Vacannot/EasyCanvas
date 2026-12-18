@@ -100,10 +100,9 @@ _Last updated: 2026-12-18_
   - checked against real Canvas and in the browser (2026-12-18). That check found and fixed a bug where
     lists showed as "[object HTMLElement]".
 - Git repository set up (branch `main`, no remote yet).
-- `previous-work/` looked through: nothing worth copying (the useful endpoints are listed above). It's
-  ignored by git. The user still has to say whether to delete it for good (moving it to the Recycle Bin
-  didn't work from the agent sandbox). Everything in it is on GitHub (`Vacannot/canvas-adapter`), except
-  its `.env`, whose token was copied to `.canvas_token`.
+- `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
+  user's OK. Nothing was worth copying (the useful endpoints are listed above). Its code is on GitHub
+  (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
 
 **Decisions made by the agent (check with the user if in doubt)**
 - A course counts as finished when its term started more than 365 days ago (`sync.FINISHED_AFTER`).
