@@ -701,6 +701,7 @@ def main(argv=None):
     app.on_quit = lambda: threading.Timer(0.5, server.shutdown).start()
     if not os.environ.get("CANVAS_APP_NO_UPDATE_CHECK"):
         app.updater.check_in_background()  # asks GitHub once; nothing personal is sent
+    files.text_index.kick()  # search inside files: read downloads not indexed yet, in the background
     if args.no_sync:
         pass
     elif just_updated and not sync.sync_needed_after_update(cache):

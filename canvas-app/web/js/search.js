@@ -4,7 +4,7 @@
 // ---------- search ----------
 const SEARCH_GROUPS = [["task", "Tasks"], ["page", "Pages"], ["file", "Files"], ["module", "Modules"],
                        ["quiz", "Quizzes"], ["discussion", "Discussions"], ["syllabus", "Syllabus"],
-                       ["link", "Links"], ["announcement", "Announcements"]];
+                       ["link", "Links"], ["announcement", "Announcements"], ["filetext", "Inside your files"]];
 const search = { seq: 0, results: [], active: -1, courseOnly: false, timer: null };
 
 // Canvas text comes back with \x02 … \x03 around the words that matched; shown as <mark>, never as HTML
@@ -21,7 +21,7 @@ function marked(text) {
 function searchTarget(r) {
   if (r.kind === "task") return `#/task/${r.ref}`;
   if (r.kind === "page") return pageUrl(r.course_id, r.ref);
-  if (r.kind === "file") return `#/file/${r.ref}`;
+  if (r.kind === "file" || r.kind === "filetext") return `#/file/${r.ref}`;
   if (r.kind === "module") return `#/course/${r.course_id}/modules`;
   if (r.kind === "announcement") return `#/course/${r.course_id}/news`;
   if (r.kind === "quiz") return `#/quiz/${r.ref}`;

@@ -23,6 +23,7 @@ for _name in ("CANVAS_TOKEN", "CANVAS_AI_KEY", "CANVAS_BASE_URL"):
     os.environ.pop(_name, None)
 os.environ["CANVAS_APP_NO_UPDATE_CHECK"] = "1"
 os.environ["CANVAS_APP_NO_TRASH"] = "1"  # deleted downloads are removed outright, not put in your Recycle Bin
+os.environ["CANVAS_APP_INDEX_INLINE"] = "1"  # downloads' text is read for search right away, not in a thread
 
 import app as app_module
 import content
@@ -934,6 +935,72 @@ class FileTests(unittest.TestCase):
         with self.assertRaises(FileError):
             self.files.delete(701)
         self.assertEqual(outside.read_text(), "keep me")
+
+    # ---------- search inside files ----------
+    def file_hits(self, text, **kw):
+        return [(h["ref"], h["title"]) for h in self.cache.search(text, **kw) if h["kind"] == "filetext"]
+
+    def test_search_inside_downloads(self):
+        self.fake.data["downloads"]["https://canvas.example/files/701/download?verifier=V1"] = make_pdf(
+            rb"BT /F1 12 Tf 72 700 Td (Eigenvalues of a symmetric matrix are real) Tj ET")
+        # a file that isn't downloaded: its text is never read or found
+        self.fake.data["courses/1/files/703"]["url"] = "https://canvas.example/files/703/download?verifier=E"
+        self.fake.data["downloads"]["https://canvas.example/files/703/download?verifier=E"] = make_pdf(
+            rb"BT /F1 12 Tf 72 700 Td (Gramschmidt symmetric) Tj ET")
+        self.assertEqual(self.file_hits("eigenvalues"), [], "nothing before the download")
+        self.files.download(701)
+        hits = [h for h in self.cache.search("eigenval symmetric") if h["kind"] == "filetext"]
+        self.assertEqual([(h["ref"], h["title"], h["course_id"]) for h in hits], [("701", "Lecture 1.pdf", 1)])
+        self.assertIn("\x02Eigenvalues\x03", hits[0]["snippet"], "matching words are marked")
+        self.assertEqual(self.file_hits("gramschmidt"), [], "not downloaded: never found")
+        self.assertNotIn("download https://canvas.example/files/703/download?verifier=E", self.fake.calls)
+        # "this course only"
+        self.assertEqual(len(self.file_hits("eigenvalues", course_id=1)), 1)
+        self.assertEqual(self.file_hits("eigenvalues", course_id=2), [])
+        # a sync rebuilds the course's search rows, but your files' text stays
+        Syncer(self.cache, lambda: self.fake, BASE).run()
+        self.assertEqual(len(self.file_hits("eigenvalues")), 1, "still found after a sync")
+        # a new version replaces the old text
+        self.fake.data["courses/1/files"][0].update(size=6, modified_at="2026-12-10T08:00:00Z")
+        Syncer(self.cache, lambda: self.fake, BASE).run()
+        self.fake.data["courses/1/files/701"].update(size=6, modified_at="2026-12-10T08:00:00Z",
+                                                     url="https://canvas.example/files/701/download?verifier=V2")
+        self.fake.data["downloads"]["https://canvas.example/files/701/download?verifier=V2"] = make_pdf(
+            rb"BT /F1 12 Tf 72 700 Td (Determinants and volume) Tj ET")
+        self.files.download(701)
+        self.assertEqual(len(self.file_hits("determinants")), 1)
+        self.assertEqual(self.file_hits("eigenvalues"), [], "the old version's text is gone")
+        # deleting the download takes its text away
+        self.files.delete(701)
+        self.assertEqual(self.file_hits("determinants"), [])
+        with self.cache.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM file_search").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM file_search_done").fetchone()[0], 0)
+
+    def test_existing_downloads_are_read_once_per_version(self):
+        """Downloads from before this feature: read by catch_up (at start, in the background), once per version."""
+        rel = Path("files") / "1" / "701-notes.txt"
+        (self.data / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.data / rel).write_text("Kirchhoff's laws for the lab", encoding="utf-8")
+        self.cache.save_download({"file_id": 701, "course_id": 1, "name": "notes.txt", "path": str(rel), "size": 28,
+                                  "updated_at": None, "modified_at": None, "fetched_at": 1.0, "old_copies": "[]"})
+        self.assertEqual(self.file_hits("kirchhoff"), [])
+        self.assertEqual(self.files.text_index.catch_up(), 1)
+        self.assertEqual(self.file_hits("kirchhoff"), [("701", "notes.txt")])
+        self.assertEqual(self.files.text_index.catch_up(), 0, "already read: not read again")
+
+    def test_files_read_in_a_background_thread(self):
+        self.fake.data["downloads"]["https://canvas.example/files/701/download?verifier=V1"] = make_pdf(
+            rb"BT /F1 12 Tf 72 700 Td (Orthogonal projections) Tj ET")
+        self.files.text_index.inline = False
+        self.files.download(701)
+        for _ in range(100):
+            if self.file_hits("orthogonal"):
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(self.file_hits("orthogonal")), 1)
+        with self.files.text_index._run:  # wait for the thread to finish before the folder is removed
+            pass
 
     def test_locked_and_unknown_files(self):
         with self.assertRaises(FileError):
