@@ -310,3 +310,7 @@ details.locked-files[open] > summary { margin-bottom: .4rem; }
 .rename-dialog input[type=text] { width: 100%; box-sizing: border-box; margin: .3rem 0; }
 .canvas-name { margin-top: -.6rem; }
 .ai-read-files { margin: .3rem 0 0; }
+.downloads-table { width: 100%; border-collapse: collapse; margin: .4rem 0; }
+.downloads-table th, .downloads-table td { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+.downloads-table .num { text-align: right; }
+.downloads-table td:nth-child(2) { overflow-wrap: anywhere; }

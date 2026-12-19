@@ -104,6 +104,7 @@ function renderSettings() {
       el("h2", {}, "Keyboard shortcuts"),
       el("div", { class: "shortcuts" }, SHORTCUTS.flatMap(([keys, what]) =>
         [el("span", {}, keys.split(/\s+/).map((k) => el("kbd", {}, k))), el("span", {}, what)]))),
+    downloadsSection(),
     el("section", {},
       el("h2", {}, "Stop the app"),
       el("p", {}, "EasyCanvas keeps running after you close this window (for example when it starts at log-in). This stops it until you open it again."),
@@ -209,4 +210,55 @@ function aiSettingsForm(s, box) {
     result,
     note,
   ];
+}
+
+// Settings > Downloaded files: everything you downloaded, biggest first, to delete what you no longer need.
+function downloadsSection() {
+  const box = el("section", { class: "downloads" }, el("h2", {}, "Downloaded files"), el("p", { class: "muted" }, "Loading…"));
+  const load = async () => {
+    const { files } = await api("/api/downloads");
+    if (!files.length) {
+      fill(box, el("h2", {}, "Downloaded files"), el("p", { class: "muted" }, "You haven't downloaded any files."));
+      return;
+    }
+    const picked = new Set();
+    const total = files.reduce((n, f) => n + (f.size || 0), 0);
+    const del = button("Delete selected", async () => {
+      const chosen = files.filter((f) => picked.has(f.file_id));
+      const olds = chosen.reduce((n, f) => n + f.old_copies, 0);
+      const what = (chosen.length === 1 ? `“${chosen[0].name}”` : `these ${chosen.length} downloaded files`) +
+        (olds ? ` and the ${olds} older cop${olds > 1 ? "ies" : "y"} kept of ${chosen.length === 1 ? "it" : "them"}` : "");
+      if (await deleteDownloads([...picked], what)) { state.material = {}; load(); }
+    });
+    del.disabled = true;
+    const update = () => {
+      del.disabled = !picked.size;
+      const size = files.filter((f) => picked.has(f.file_id)).reduce((n, f) => n + (f.size || 0), 0);
+      del.textContent = picked.size ? `Delete selected (${picked.size}, ${fmtSize(size)})…` : "Delete selected";
+    };
+    const all = el("input", { type: "checkbox", "aria-label": "Select all" });
+    const boxes = files.map((f) => {
+      const cb = el("input", { type: "checkbox", "aria-label": `Select ${f.name}` });
+      cb.addEventListener("change", () => { cb.checked ? picked.add(f.file_id) : picked.delete(f.file_id); all.checked = picked.size === files.length; update(); });
+      return cb;
+    });
+    all.addEventListener("change", () => {
+      boxes.forEach((cb, i) => { cb.checked = all.checked; all.checked ? picked.add(files[i].file_id) : picked.delete(files[i].file_id); });
+      update();
+    });
+    fill(box,
+      el("h2", {}, "Downloaded files"),
+      el("p", {}, `${files.length} file${files.length === 1 ? "" : "s"}, ${fmtSize(total)} in all. Deleted files go to the Recycle Bin (Trash on a Mac) and can be downloaded again.`),
+      el("table", { class: "downloads-table" },
+        el("thead", {}, el("tr", {}, el("th", {}, all), el("th", {}, "File"), el("th", {}, "Course"), el("th", { class: "num" }, "Size"))),
+        el("tbody", {}, files.map((f, i) => el("tr", {},
+          el("td", {}, boxes[i]),
+          el("td", {}, el("a", { href: `#/file/${f.file_id}` }, f.name), f.old_copies ? el("span", { class: "muted small" }, ` + ${f.old_copies} older`) : null,
+            f.present ? null : el("span", { class: "muted small" }, " (missing from the folder)")),
+          el("td", { class: "muted" }, f.course || ""),
+          el("td", { class: "num nowrap" }, f.size != null ? fmtSize(f.size) : ""))))),
+      el("p", {}, del));
+  };
+  load().catch((e) => fill(box, el("h2", {}, "Downloaded files"), el("p", { class: "error" }, e.message)));
+  return box;
 }

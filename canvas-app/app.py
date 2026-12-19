@@ -564,6 +564,40 @@ class App:
             return HTTPStatus.BAD_GATEWAY, {"error": f"Canvas returned an error: {e}"}
         return self.api_file({"id": [str(file_id)]})
 
+    def api_downloads(self, query, body=None):
+        """Everything you downloaded, biggest first, for Settings > Downloaded files."""
+        names = self.cache.course_names()
+        rows = []
+        for d in self.cache.downloads().values():
+            try:
+                present = bool(self.files and self.files.local_path(d["file_id"]))
+            except FileError:
+                present = False
+            rows.append({"file_id": d["file_id"], "name": d["name"], "course_id": d["course_id"],
+                         "course": names.get(d["course_id"]), "size": d["size"], "fetched_at": d["fetched_at"],
+                         "old_copies": len(json.loads(d["old_copies"] or "[]")), "present": present})
+        rows.sort(key=lambda r: (-(r["size"] or 0), r["name"].lower()))
+        return HTTPStatus.OK, {"files": rows}
+
+    def api_delete_downloads(self, query, body=None):
+        """Remove your downloaded copies (to the Recycle Bin where there is one). Needs confirm: true."""
+        body = body or {}
+        ids = body.get("file_ids")
+        if not isinstance(ids, list) or not ids or not all(isinstance(i, int) for i in ids) or not self.files:
+            return HTTPStatus.BAD_REQUEST, {"error": "need file_ids (a list of numbers)"}
+        if body.get("confirm") is not True:
+            return HTTPStatus.BAD_REQUEST, {"error": "need confirm: true"}
+        removed, trashed, problems = 0, True, []
+        for file_id in ids:
+            try:
+                out = self.files.delete(file_id)
+            except (FileError, OSError) as e:
+                problems.append(str(e))
+                continue
+            removed += out["removed"]
+            trashed = trashed and out["trashed"]
+        return HTTPStatus.OK, {"removed": removed, "trashed": trashed and removed > 0, "problems": problems}
+
     def api_reveal(self, query, body=None):
         file_id = (body or {}).get("file_id")
         if not isinstance(file_id, int) or not self.files:
@@ -599,13 +633,13 @@ class App:
     GET = {"/api/status": api_status, "/api/courses": api_courses, "/api/tasks": api_tasks,
            "/api/material": api_material, "/api/announcements": api_announcements,
            "/api/announcement": api_announcement, "/api/page": api_page, "/api/task": api_task,
-           "/api/file": api_file, "/api/updated": api_updated, "/api/hidden": api_hidden,
+           "/api/file": api_file, "/api/updated": api_updated, "/api/downloads": api_downloads, "/api/hidden": api_hidden,
            "/api/search": api_search, "/api/syllabus": api_syllabus, "/api/quiz": api_quiz,
            "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people,
            "/api/file/render": api_file_render, "/api/file/zip": api_file_zip, "/api/ai": api_ai,
            "/api/ai/models": api_ai_models, "/api/quiz/status": api_quiz_status,
            "/api/quiz/attempt": api_quiz_attempt, "/api/quiz/review": api_quiz_review, "/api/update": api_update}
-    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide, "/api/rename": api_rename,
+    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/download/delete": api_delete_downloads, "/api/hide": api_hide, "/api/rename": api_rename,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,
             "/api/rank": api_rank, "/api/quiz/start": api_quiz_start, "/api/quiz/answer": api_quiz_answer,

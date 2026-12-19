@@ -22,6 +22,8 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   inside zip files (text, headings, lists, tables and pictures, not the exact layout); anything else
   opens from its folder. When Canvas has a newer version, the
   file is marked "updated"; fetching it keeps your old copy next to it.
+  **Delete…** on a file (or Settings → **Downloaded files**, to pick several, biggest first) moves your copy
+  and its old copies to the Recycle Bin (Trash on a Mac); the file stays in the app and can be downloaded again.
 - **Search everything.** The box at the top (or press `/`) searches task descriptions, page text, file and
   folder names, modules and announcements in all your courses at once, as you type. Arrow keys and Enter
   open a result; "This course only" narrows it down.

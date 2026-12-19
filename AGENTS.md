@@ -261,6 +261,12 @@ _Last updated: 2026-12-19_
   inside match", up to 20 points, only when the zip's own name doesn't match) and sent to the AI as `contains:`
   (course search and Rank with AI). The course agreement key got `|v2`, so the preview is shown again.
   Also: `server.Server.handle_error` drops tracebacks for connections the page closed (BrokenPipe on Linux).
+- **Deleting downloads (2026-12-19):** "Delete…" on a downloaded file's page and Settings → "Downloaded files" (all
+  downloads, biggest first, checkboxes, "Delete selected"). `Files.delete` removes the copy and its kept old copies
+  (paths checked to stay inside the data folder) and the `downloads` row; the file stays listed and can be fetched
+  again. `files.move_to_trash`: Windows Recycle Bin (`SHFileOperationW` with undo, via ctypes), Mac Finder (osascript),
+  Linux `gio trash`; else a plain delete (the page says so). `GET /api/downloads`, `POST /api/download/delete`
+  (`file_ids`, confirm: true). Tests set `CANVAS_APP_NO_TRASH=1` so they never fill the real Recycle Bin.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

@@ -11,6 +11,7 @@ Canvas's download links expire, so they're never stored: each download asks Canv
 import json
 import mimetypes
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -69,6 +70,42 @@ def sniff_picture(head):
     if text.startswith((b"<svg", b"<?xml")) and b"<svg" in head.lower():
         return "image/svg+xml"
     return None
+
+
+def move_to_trash(path):
+    """Put a file in the Recycle Bin (Windows) or Trash (Mac, Linux desktops). Where there's none, delete it.
+    Returns True if it went to the bin."""
+    path = Path(path)
+    try:
+        if os.environ.get("CANVAS_APP_NO_TRASH") == "1":  # the tests: don't fill your real Recycle Bin
+            pass
+        elif sys.platform == "win32":
+            import ctypes
+            from ctypes import wintypes
+
+            class SHFILEOPSTRUCTW(ctypes.Structure):
+                _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", wintypes.LPCWSTR),
+                            ("pTo", wintypes.LPCWSTR), ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wintypes.BOOL),
+                            ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wintypes.LPCWSTR)]
+            FO_DELETE, FOF_SILENT, FOF_NOCONFIRMATION, FOF_ALLOWUNDO, FOF_NOERRORUI = 3, 4, 0x10, 0x40, 0x400
+            op = SHFILEOPSTRUCTW(None, FO_DELETE, str(path.resolve()) + "\0", None,
+                                 FOF_SILENT | FOF_NOCONFIRMATION | FOF_ALLOWUNDO | FOF_NOERRORUI, False, None, None)
+            if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) == 0 and not path.exists():
+                return True
+        elif sys.platform == "darwin":
+            script = 'on run argv\ntell application "Finder" to delete (POSIX file (item 1 of argv))\nend run'
+            subprocess.run(["osascript", "-e", script, str(path.resolve())], capture_output=True, timeout=30)
+            if not path.exists():
+                return True
+        elif shutil.which("gio"):
+            subprocess.run(["gio", "trash", str(path)], capture_output=True, timeout=30)
+            if not path.exists():
+                return True
+    except (OSError, subprocess.SubprocessError, AttributeError, ValueError):
+        pass
+    if path.exists():
+        path.unlink()
+    return False
 
 
 class Files:
@@ -198,6 +235,27 @@ class Files:
         api.download(meta["url"], str(self._abs(rel)))
         self.cache.save_image(file_id, str(rel), ctype)
         return self._abs(rel), ctype
+
+    # ---------- deleting a download ----------
+    def delete(self, file_id):
+        """Remove your downloaded copy of a file and the older copies the app kept of it: to the Recycle Bin / Trash
+        where this computer has one, else deleted. The file stays in the app's list and can be downloaded again.
+        Returns {"removed": how many files, "trashed": True if they went to the Recycle Bin / Trash}."""
+        f = self.cache.file(file_id)
+        dl = f and f.get("download")
+        if not dl:
+            raise FileError("This file isn't downloaded.")
+        with self._lock:
+            paths = []
+            for rel in [dl["path"]] + json.loads(dl.get("old_copies") or "[]"):
+                path = self._abs(rel)  # refuses anything outside the data folder
+                if path.is_file():
+                    paths.append(path)
+            trashed = True
+            for path in paths:
+                trashed = move_to_trash(path) and trashed
+            self.cache.delete_download(file_id)
+        return {"removed": len(paths), "trashed": trashed and bool(paths)}
 
     # ---------- show in folder ----------
     def reveal(self, file_id):

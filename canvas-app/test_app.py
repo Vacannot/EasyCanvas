@@ -22,6 +22,7 @@ os.environ["CANVAS_APP_DATA"] = str(_SANDBOX / "data")
 for _name in ("CANVAS_TOKEN", "CANVAS_AI_KEY", "CANVAS_BASE_URL"):
     os.environ.pop(_name, None)
 os.environ["CANVAS_APP_NO_UPDATE_CHECK"] = "1"
+os.environ["CANVAS_APP_NO_TRASH"] = "1"  # deleted downloads are removed outright, not put in your Recycle Bin
 
 import app as app_module
 import content
@@ -905,6 +906,34 @@ class FileTests(unittest.TestCase):
         self.assertEqual((self.data / old[0]).read_bytes(), b"%PDF1")
         self.assertIn("(old ", old[0])
         self.assertFalse(f["updated"])
+
+    def test_delete_download_with_its_old_copies(self):
+        self.files.download(701)
+        self.fake.data["courses/1/files"][0].update(size=6, modified_at="2026-12-10T08:00:00Z")
+        Syncer(self.cache, lambda: self.fake, BASE).run()
+        self.fake.data["courses/1/files/701"].update(size=6, modified_at="2026-12-10T08:00:00Z",
+                                                     url="https://canvas.example/files/701/download?verifier=V2")
+        f = self.files.download(701)
+        paths = [self.files.local_path(701)] + [self.data / r for r in json.loads(f["download"]["old_copies"])]
+        self.assertTrue(all(x.exists() for x in paths))
+        self.assertEqual(self.files.delete(701), {"removed": 2, "trashed": False})  # the tests skip the bin
+        self.assertFalse(any(x.exists() for x in paths))
+        self.assertIsNone(self.cache.file(701)["download"], "not downloaded any more")
+        self.assertIsNotNone(self.cache.file(701), "still in the app's list")
+        with self.assertRaises(FileError):
+            self.files.delete(701)
+        self.files.download(701)  # and it can be downloaded again
+        self.assertEqual(self.files.local_path(701).read_bytes(), b"%PDF2!")
+
+    def test_delete_never_leaves_the_data_folder(self):
+        self.files.download(701)
+        outside = Path(self.tmp.name) / "precious.txt"
+        outside.write_text("keep me")
+        with self.cache.connect() as db:
+            db.execute("UPDATE downloads SET old_copies = ? WHERE file_id = 701", (json.dumps(["../precious.txt"]),))
+        with self.assertRaises(FileError):
+            self.files.delete(701)
+        self.assertEqual(outside.read_text(), "keep me")
 
     def test_locked_and_unknown_files(self):
         with self.assertRaises(FileError):
@@ -1967,6 +1996,19 @@ class RenameTests(ServerBase):
         self.assertEqual(self.post("/api/rename", {"course_id": "1", "name": "x"})[0], 400)
         cid = self.get("/api/courses")["courses"][0]["id"]
         self.assertEqual(self.post("/api/rename", {"course_id": cid, "name": "x" * 81})[0], 400)
+
+
+class DeleteDownloadsTests(ServerBase):
+    def test_list_and_delete(self):
+        self.files.download(701)
+        status, _, raw = self.request("/api/downloads")
+        rows = json.loads(raw)["files"]
+        self.assertEqual([(r["file_id"], r["present"], r["course"]) for r in rows], [(701, True, "MVE001")])
+        self.assertEqual(self.post("/api/download/delete", {"file_ids": [701]})[0], 400, "must confirm")
+        self.assertEqual(self.post("/api/download/delete", {"file_ids": "701", "confirm": True})[0], 400)
+        status, out = self.post("/api/download/delete", {"file_ids": [701, 999], "confirm": True})
+        self.assertEqual((status, out["removed"], len(out["problems"])), (200, 1, 1))
+        self.assertEqual(json.loads(self.request("/api/downloads")[2])["files"], [])
 
 
 @unittest.skipUnless(os.name == "nt", "the installer is for Windows")

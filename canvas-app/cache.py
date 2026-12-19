@@ -717,6 +717,10 @@ class Cache:
         with self.connect() as db:
             return {r["file_id"]: dict(r) for r in db.execute("SELECT * FROM downloads").fetchall()}
 
+    def delete_download(self, file_id):
+        with self.connect() as db:
+            db.execute("DELETE FROM downloads WHERE file_id = ?", (file_id,))
+
     def save_download(self, row):
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO downloads (file_id, course_id, name, path, size, updated_at, "

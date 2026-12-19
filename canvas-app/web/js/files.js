@@ -38,6 +38,14 @@ async function renderFile(id, into) {
     actions.push(action("Show in folder", () => post("/api/reveal", { file_id: id })));
     actions.push(el("a", { href: `/files/${id}/view`, download: f.name }, "Save a copy"));
   }
+  if (dl) {
+    actions.push(action("Delete…", async () => {
+      if (!await deleteDownloads([id], `your downloaded copy of “${f.name}”` +
+          (dl.old_copies ? ` and the ${dl.old_copies} older cop${dl.old_copies > 1 ? "ies" : "y"} kept of it` : ""))) return;
+      delete state.material[f.course_id];
+      renderFile(id, into);
+    }, "link"));
+  }
   if (f.canvas_url) actions.push(outLink(f.canvas_url, "Open in Canvas"));
   fill(box,
     f.course_name ? el("div", { class: "crumbs" }, el("a", { href: `#/course/${f.course_id}/files` }, f.course_name),
@@ -149,3 +157,13 @@ function fileLinkClick(e) {
 }
 document.addEventListener("click", fileLinkClick);
 wideEnough.addEventListener("change", () => { if (!wideEnough.matches) closeBeside(); });
+
+// Ask, then remove downloaded copies (they go to the Recycle Bin or Trash). Resolves to true when done.
+async function deleteDownloads(ids, what) {
+  if (!confirm(`Delete ${what}?\n\nIt goes to the Recycle Bin (Trash on a Mac), and you can download it again from Canvas while the file is there.`)) return false;
+  const r = await post("/api/download/delete", { file_ids: ids, confirm: true });
+  state.updated = (await api("/api/updated")).files;
+  if (r.problems.length) alert("Some files couldn't be deleted:\n" + r.problems.join("\n"));
+  else if (r.removed && !r.trashed) alert("Deleted. (This computer has no Recycle Bin or Trash the app could use, so they're gone for good.)");
+  return true;
+}
