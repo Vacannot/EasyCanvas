@@ -38,7 +38,9 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
   external tools. Never things students create for themselves in Canvas.
 - **Sync** runs once when the app starts and when the user presses Sync. No other background syncing.
   (The update check also asks GitHub once at start and when the user presses the update button; nothing else.)
-- **Files are never downloaded in bulk.** The app lists them; the user chooses what to fetch.
+- **Files are never downloaded in bulk.** The app lists them; the user chooses what to fetch. The one exception
+  (allowed by the user on 2026-12-19): on an AI run, the last ~64 KB of each zip in that course, to read the names
+  inside; nothing of the zip is saved.
 - **Downloaded files are never overwritten.** A newer version in Canvas is marked "updated" and the user
   decides. When they fetch the new version, the old copy is kept next to it, renamed `<name> (old <date>)`
   (decided 2026-12-18).
@@ -250,6 +252,15 @@ _Last updated: 2026-12-19_
   package): ToUnicode tables, Flate, object streams, form XObjects; text from 100 of 120 PDFs on this machine (the
   rest scans/drawings, 1 password-protected, 4 over 40 MB). `filetext.py`: PDF, Office (via office.py), text/code,
   zip listings, remembered per file version.
+- **Names inside zips (2026-12-19, the user allowed peeking on AI runs):** `zipnames.py` reads a zip's table of
+  contents from its end: `canvas_api.read_range` sends `Range: bytes=-65536` (a 1.3 GB zip took 66 KB, one
+  request; refuses a non-206 answer) plus one more request when the table is bigger. Done only inside
+  `ai_files.look_inside_zips`, called from `Placer._inputs` (the preview and "Find where files belong"/"Look
+  again" on an opted-in course); downloaded zips are read locally. Names go in `zip_contents` (kept across syncs,
+  read again when the file's size/date changes, failures retried after 3 days). Used by `relevance.py` ("Files
+  inside match", up to 20 points, only when the zip's own name doesn't match) and sent to the AI as `contains:`
+  (course search and Rank with AI). The course agreement key got `|v2`, so the preview is shown again.
+  Also: `server.Server.handle_error` drops tracebacks for connections the page closed (BrokenPipe on Linux).
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

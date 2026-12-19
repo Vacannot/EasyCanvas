@@ -30,6 +30,8 @@ from http import HTTPStatus
 import ai
 import content
 import filetext
+import zipnames
+from concurrent.futures import ThreadPoolExecutor
 import relevance
 import settings
 from server import _int
@@ -41,6 +43,7 @@ MAX_DESC = 300          # characters of a task's description, when the user agre
 MAX_FILE_TEXT = 600     # characters of a downloaded file's text per file, when the user lets the AI read files
 MIN_SCORE = 5           # the AI's "maybe" and up are kept (they show under "Maybe related"); below is dropped
 ANSWER_TTL = 30 * 86400
+ZIP_RETRY = 3 * 86400   # a zip that couldn't be looked inside is tried again after this
 
 SYSTEM = (
     "You help a university student whose teachers often put course files in odd places. You get the "
@@ -111,10 +114,63 @@ def file_texts(cache, local_path, course_id, limit=MAX_FILE_TEXT):
     return out
 
 
+def zip_version(f):
+    return f"{f.get('size')}|{f.get('modified_at') or f.get('updated_at')}"
+
+
+def look_inside_zips(cache, files, course_id, on_progress=None):
+    """Read the names inside the course's zip files that aren't known yet (or changed): from the copy you
+    downloaded, or else by asking Canvas for only the zip's table of contents (zipnames.peek). Only called when
+    the user starts an AI run on an opted-in course. Returns how many zips were looked at."""
+    if files is None:
+        return 0
+    known = cache.zip_versions()
+    now = time.time()
+    todo = []
+    for f in cache.course_graph(course_id)["files"]:
+        if not f["name"].lower().endswith(".zip") or f["locked"]:
+            continue
+        version, checked, ok = known.get(f["id"], (None, 0, False))
+        if version == zip_version(f) and (ok or now - checked < ZIP_RETRY):
+            continue
+        todo.append(f)
+    if not todo:
+        return 0
+    api = [None]
+
+    def one(f):
+        try:
+            path = files.local_path(f["id"])
+        except Exception:
+            path = None
+        try:
+            if path:
+                names = zipnames.local(path)
+            else:
+                if api[0] is None:
+                    api[0] = files.make_api()
+                meta = files._meta(api[0], f["id"], course_id)
+                if not meta.get("url") or meta.get("locked_for_user"):
+                    raise zipnames.ZipNamesError("locked")
+                names = zipnames.peek(lambda start, n: api[0].read_range(meta["url"], start, n), meta.get("size"))
+        except Exception:  # a broken zip, a locked file, a network error: try again another day
+            names = None
+        cache.save_zip_names(f["id"], names, zip_version(f))
+
+    done = 0
+    with ThreadPoolExecutor(4) as pool:
+        for _ in pool.map(one, todo):
+            done += 1
+            if on_progress:
+                on_progress(done, len(todo))
+    return len(todo)
+
+
 def _agreement(course_id, more):
     cfg = ai.load_config()
     files = "|files" if reads_files(course_id) else ""
-    return f"{ai._scope(cfg['provider'], cfg['base_url'])}|{course_id}|{'descriptions' if more else 'names'}{files}"
+    # v2: the names inside zip files were added to what's sent, so earlier agreements are asked again
+    return f"{ai._scope(cfg['provider'], cfg['base_url'])}|{course_id}|{'descriptions' if more else 'names'}{files}|v2"
 
 
 def agreed(course_id, more):
@@ -147,7 +203,8 @@ def privacy_note(more, files=False):
     else:
         tail = ". Your Canvas token, your grades and your files themselves are never sent."
     return (f"Finding where this course's files belong {where}: the course's name, its task names (with kind, "
-            f"due date and module){extra}, and its file names (with their module and folder){tail}")
+            f"due date and module){extra}, and its file names (with their module and folder, and for zip files the "
+            f"names of the files inside){tail}")
 
 
 # ---------- the question ----------
@@ -204,6 +261,8 @@ def build_prompts(course_name, graph, tasks, more=False, texts=None):
             bits.append("module: " + "; ".join(where[("file", f["id"])][:2]))
         if f.get("folder"):
             bits.append("folder: " + f["folder"])
+        if f.get("zip_names"):
+            bits.append("contains: " + zipnames.summary(f["zip_names"]))
         if texts and texts.get(f["id"]):
             bits.append("text: " + texts[f["id"]])
         line = " | ".join(b.replace("\n", " ") for b in bits)
@@ -262,9 +321,9 @@ def parse_links(text, tids, fids):
 
 # ---------- running it ----------
 class Placer:
-    def __init__(self, cache, local_path=None):
+    def __init__(self, cache, files=None):
         self.cache = cache
-        self.local_path = local_path
+        self.files = files  # files.Files: downloaded copies, and Canvas for peeking inside zips
         self._busy = threading.Lock()
         self.progress = {}  # course id: {"done", "total", "started_at"} while a run is going (for the page's bar)
 
@@ -272,6 +331,7 @@ class Placer:
         course = next((c for c in self.cache.courses() if c["id"] == course_id), None)
         if not course:
             raise Error("This course isn't in the app. Sync, then try again.")
+        look_inside_zips(self.cache, self.files, course_id, self._zip_progress(course_id))
         graph = self.cache.course_graph(course_id)
         tasks = self.cache.ai_course_tasks(course_id)
         if more:
@@ -279,8 +339,15 @@ class Placer:
                 t["description"] = json.loads(t.get("raw") or "{}").get("description") or ""
         for t in tasks:
             t.pop("raw", None)
-        texts = file_texts(self.cache, self.local_path, course_id)
+        texts = file_texts(self.cache, self.files.local_path if self.files else None, course_id)
         return build_prompts(course["name"], graph, tasks, more, texts), graph
+
+    def _zip_progress(self, course_id):
+        def report(done, total):
+            p = self.progress.get(course_id)
+            if p is not None:
+                p["label"] = f"Looking inside zip files: {done} of {total}"
+        return report
 
     def preview(self, course_id, more=False):
         """Exactly what a run would send, for the page to show before the first run."""
@@ -294,14 +361,15 @@ class Placer:
         """Ask the AI about one opted-in course and store the links. Returns what happened."""
         if course_id not in opted_in():  # the one place every run passes: no opt-in, no AI
             raise Error("The AI isn't set to work on this course.")
-        prompts, graph = self._inputs(course_id, more)
-        if not prompts:
-            raise Error("This course has no tasks or no files, so there's nothing to connect.")
         cfg = ai.load_config()
         if not self._busy.acquire(timeout=1):
             raise ai.AIError("The AI is already working on a course. Wait for it to finish.")
         try:
             start, found, model, cached = time.time(), [], cfg["model"], True
+            self.progress[course_id] = {"done": 0, "total": 1, "started_at": start}
+            prompts, graph = self._inputs(course_id, more)  # first looks inside new zip files (shown on the bar)
+            if not prompts:
+                raise Error("This course has no tasks or no files, so there's nothing to connect.")
             self.progress[course_id] = {"done": 0, "total": len(prompts), "started_at": start}
             for prompt, tids, fids in prompts:
                 key = hashlib.sha256(json.dumps(["files", cfg["base_url"], cfg["model"], SYSTEM, prompt])
@@ -359,7 +427,7 @@ def add_to_material(cache, task, material, downloads):
 # ---------- HTTP handlers (registered by app.py) ----------
 def _placer(app):
     if not hasattr(app, "_placer"):
-        app._placer = Placer(app.cache, app.files.local_path if getattr(app, "files", None) else None)
+        app._placer = Placer(app.cache, getattr(app, "files", None))
     return app._placer
 
 

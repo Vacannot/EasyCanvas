@@ -125,10 +125,10 @@ class Canvas:
             return self.base + path
         return f"{self.base}/api/v1/{path}"
 
-    def _open_once(self, url):
+    def _open_once(self, url, extra=None):
         start = url
         for _ in range(10):
-            headers = {"User-Agent": "canvas-course-downloader/1.0"}
+            headers = {"User-Agent": "canvas-course-downloader/1.0", **(extra or {})}
             ours = urlparse(url).netloc.lower() == self.host  # the sign-in only ever goes to Canvas
             if ours and self._token:
                 headers["Authorization"] = "Bearer " + self._token
@@ -167,12 +167,12 @@ class Canvas:
             else:
                 self._cookies[name] = value
 
-    def _open(self, url):
+    def _open(self, url, extra=None):
         """GET with retries. Returns the open response for success, raises CanvasError otherwise."""
         for attempt in range(6):
             last = attempt == 5
             try:
-                resp = self._open_once(url)
+                resp = self._open_once(url, extra)
             except (urllib.error.URLError, OSError) as e:
                 if last:
                     raise CanvasError("network error", _clean(url), str(e)) from None
@@ -260,6 +260,18 @@ class Canvas:
             m = _NEXT.search(link)
             url = m.group(1) if m else None
         return items
+
+    def read_range(self, url, start, length):
+        """Up to `length` bytes of a file from byte `start` (negative: that many bytes from the end), without
+        fetching the rest. Returns (bytes, the file's total size or None). Raises CanvasError if the server
+        won't send just a part (then nothing more than `length` bytes was read)."""
+        rng = f"bytes={start}" if start < 0 else f"bytes={start}-{start + length - 1}"
+        with self._open(self.url(url), {"Range": rng}) as resp:
+            if resp.getcode() != 206:
+                raise CanvasError(resp.getcode(), _clean(url), "the server sent the whole file instead of a part")
+            data = resp.read(length + 1)[:length]
+            total = (resp.headers.get("Content-Range") or "").rpartition("/")[2]
+            return data, int(total) if total.isdigit() else None
 
     def download(self, url, dest, size=None):
         """Save url to dest. Skips files that already exist with the expected size (so re-runs resume)."""

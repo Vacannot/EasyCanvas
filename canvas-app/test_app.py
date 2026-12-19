@@ -85,6 +85,13 @@ class FakeCanvas:
             mine[:] = [g for g in mine if g["id"] != gid]
         return {}
 
+    def read_range(self, url, start, length):
+        """Like canvas_api.Canvas.read_range: part of a file, never more than asked for."""
+        data = self.data["downloads"][url]
+        self.calls.append(f"range {url} {start} {length}")
+        part = data[start:] if start < 0 else data[start:start + length]
+        return part[:length], len(data)
+
     def download(self, url, dest, size=None):
         self.calls.append("download " + url)
         Path(dest).parent.mkdir(parents=True, exist_ok=True)
@@ -803,6 +810,64 @@ class PdfTextTests(unittest.TestCase):
         self.assertEqual(filetext.text(self.write(b"\x00", "a.exe"), "a.exe"), "")
         self.assertEqual(len(filetext.text(self.write(b"word " * 5000, "long.txt"), "long.txt", 100)), 100)
 
+
+
+def zip_of_names(names, comment=b""):
+    import io, zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        for n in names:
+            z.writestr(n, os.urandom(2000))  # random: doesn't compress, so the table sits far from the start
+        z.comment = comment
+    return buf.getvalue()
+
+
+class ZipNamesTests(unittest.TestCase):
+    def reader(self, data):
+        reads = []
+        def read_range(start, n):
+            reads.append(n)
+            part = data[start:] if start < 0 else data[start:start + n]
+            return part[:n], len(data)
+        return read_range, reads
+
+    def test_names_from_the_end_only(self):
+        import zipnames
+        names = [f"lab2/part{i}/run.m" for i in range(60)] + ["lab2/", "ReportsTemplates/rapport.docx", "Rä.txt"]
+        data = zip_of_names(names)
+        read_range, reads = self.reader(data)
+        self.assertGreater(len(data), zipnames.TAIL, "a zip bigger than what's read")
+        got = zipnames.peek(read_range)
+        self.assertEqual(got, [n for n in names if not n.endswith("/")])
+        self.assertEqual(reads, [zipnames.TAIL], "one request, for the end only")
+
+    def test_big_table_of_contents(self):
+        """A table of contents longer than the first read: one more request for exactly the table."""
+        import zipnames
+        names = [f"folder-with-a-long-name-{i:04}/" + "x" * 120 + f"{i}.txt" for i in range(450)]
+        data = zip_of_names(names)
+        read_range, reads = self.reader(data)
+        self.assertEqual(len(zipnames.peek(read_range)), zipnames.MAX_NAMES)
+        self.assertEqual(len(reads), 2)
+        self.assertLess(sum(reads), 200_000)
+
+    def test_not_a_zip(self):
+        import zipnames
+        with self.assertRaises(zipnames.ZipNamesError):
+            zipnames.peek(self.reader(b"just some text" * 100)[0])
+        self.assertEqual(zipnames.summary(["a.m", "b.m", "c.m"], 10), "a.m; b.m; … and 1 more")
+
+    def test_rules_use_the_names_inside(self):
+        task = {"id": 100, "name": "Laboration 2: filter design", "due_at": None, "quiz_id": None, "discussion_id": None}
+        g = RelevanceTests.graph(None)
+        g["files"].append({"id": 40, "name": "material.zip", "folder": "", "size": 1, "content_type": "",
+                           "created_at": None, "updated_at": None, "modified_at": None, "locked": 0,
+                           "zip_names": ["laboration2/filterdesign.m", "laboration2/data.csv"]})
+        out = relevance.suggest(task, g, wide=True)
+        z = next(c for c in out["all"] if c.get("id") == 40)
+        self.assertTrue(z["reasons"][0].startswith("Files inside match: "), z)
+        g["files"][-1]["zip_names"] = ["src/main.m"]
+        self.assertFalse(any(c.get("id") == 40 for c in relevance.suggest(task, g, wide=True)["all"]))
 
 class FileTests(unittest.TestCase):
     def setUp(self):
@@ -1615,6 +1680,35 @@ class AICourseTests(ServerBase):
         self.assertNotIn("MatlabAndSimulink", self.preview(1)[1]["prompts"][0])
         with mock.patch.object(relevance, "suggest", lambda *a, **k: json.loads(json.dumps(only_this))):
             self.assertNotIn("excerpt", self.app._ai_candidates(dict(self.cache.task(task["id"])))[0])
+
+    def test_peeks_inside_zips_on_a_run(self):
+        """The names inside a zip nobody downloaded reach the AI; only the zip's end is fetched, once."""
+        self.setup_fake()
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        data = zip_of_names(["lab2/MatlabAndSimulink/model.slx", "lab2/ReportsTemplates/report.docx"])
+        url = "https://canvas.example/files/8201/download?verifier=v"
+        with self.cache.connect() as db:
+            db.execute("INSERT INTO files (id, course_id, name, size, locked) VALUES (8201, 1, 'Lab stuff.zip', ?, 0)",
+                       (len(data),))
+        self.fake.data["courses/1/files/8201"] = {"id": 8201, "url": url, "size": len(data)}
+        self.fake.data.setdefault("downloads", {})[url] = data
+        def cleanup():
+            with self.cache.connect() as db:
+                db.execute("DELETE FROM files WHERE id = 8201")
+                db.execute("DELETE FROM zip_contents WHERE file_id = 8201")
+        self.addCleanup(cleanup)
+        prompt = self.preview(1)[1]["prompts"][0]  # the preview already shows them
+        self.assertIn("Lab stuff.zip | contains: lab2/MatlabAndSimulink/model.slx; lab2/ReportsTemplates/report.docx", prompt)
+        self.assertIn("names of the files inside", self.preview(1)[1]["note"])
+        ranges = [c for c in self.fake.calls if c.startswith("range")]
+        self.assertEqual(len(ranges), 1)
+        self.assertFalse(any(c.startswith("download") for c in self.fake.calls), "never the whole file")
+        self.ai.reply = '{"links": []}'
+        self.assertEqual(self.post("/api/ai/course/run", {"course_id": 1, "agree": True})[0], 200)
+        self.assertIn("MatlabAndSimulink", self.sent())
+        self.assertEqual(len([c for c in self.fake.calls if c.startswith("range")]), 1, "known now: not asked again")
+        # nothing is peeked for a course the AI doesn't work on, or without a run
+        self.assertEqual(self.preview(2)[0], 409)
 
     def test_button_only_with_a_provider(self):
         self.assertEqual(self.status(1), {"ready": False, "provider": "off", "opted_in": False, "reads_files": False,

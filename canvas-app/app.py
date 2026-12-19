@@ -30,6 +30,7 @@ import ai
 import ai_files
 import content
 import filetext
+import zipnames
 import office
 import relevance
 import settings
@@ -336,6 +337,7 @@ class App:
         material = relevance.suggest(task, graph, wide=True)
         modules = {m["id"]: m["name"] for m in graph["modules"]}
         folders = {f["id"]: f.get("folder") or "" for f in graph["files"]}
+        inside = {f["id"]: f["zip_names"] for f in graph["files"] if f.get("zip_names")}
         where = {}
         for it in graph["items"]:
             key = ("file", it["content_id"]) if it["type"] == "File" else ("page", it["page_url"]) if it["type"] == "Page" else None
@@ -357,6 +359,8 @@ class App:
                 c["downloaded"] = c["id"] in downloads
                 if folders.get(c["id"]):
                     c["folder"] = folders[c["id"]]
+                if inside.get(c["id"]):
+                    c["contains"] = zipnames.summary(inside[c["id"]])
                 if reads and c["downloaded"] and filetext.readable(c["name"]):  # only with the course's file opt-in
                     path = self.files.local_path(c["id"])
                     text = filetext.text(path, c["name"], ai.MAX_FILE_EXCERPT) if path else ""

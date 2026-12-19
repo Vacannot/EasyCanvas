@@ -99,6 +99,13 @@ CREATE TABLE IF NOT EXISTS ai_links (    -- files the AI connected to tasks (ai_
     PRIMARY KEY (task_id, file_id)
 );
 
+CREATE TABLE IF NOT EXISTS zip_contents ( -- names of the files inside zips (zipnames.py), kept across syncs
+    file_id     INTEGER PRIMARY KEY,
+    names       TEXT,                   -- JSON list; NULL when it couldn't be read
+    version     TEXT,                   -- the file's size and dates when read: read again when they change
+    checked_at  REAL NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS pages (
     course_id   INTEGER NOT NULL,
     url         TEXT NOT NULL,          -- the page's name in its Canvas address
@@ -785,6 +792,17 @@ class Cache:
             return [dict(r) for r in db.execute(
                 "SELECT id, name, kind, due_at, quiz_id, discussion_id, raw FROM tasks WHERE course_id = ?", (course_id,))]
 
+    def zip_versions(self):
+        """{file id: (version, checked_at, read ok)} for zips already looked inside."""
+        with self.connect() as db:
+            return {r["file_id"]: (r["version"], r["checked_at"], r["names"] is not None)
+                    for r in db.execute("SELECT file_id, version, checked_at, names FROM zip_contents")}
+
+    def save_zip_names(self, file_id, names, version):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO zip_contents (file_id, names, version, checked_at) VALUES (?, ?, ?, ?)",
+                       (file_id, None if names is None else json.dumps(names), version, time.time()))
+
     def save_ai_links(self, course_id, links, model):
         """Replace a course's AI links with [(task id, file id, score, reason)]. Links the user removed stay
         removed."""
@@ -823,8 +841,10 @@ class Cache:
         with self.connect() as db:
             q = lambda sql: [dict(r) for r in db.execute(sql, (course_id,)).fetchall()]  # noqa: E731
             return {
-                "files": q("SELECT id, name, folder, size, content_type, created_at, updated_at, modified_at, locked "
-                           "FROM files WHERE course_id = ?"),
+                "files": [dict(f, zip_names=json.loads(f.pop("zip_names")) if f.get("zip_names") else [])
+                          for f in q("SELECT f.id, f.name, f.folder, f.size, f.content_type, f.created_at, f.updated_at, "
+                                     "f.modified_at, f.locked, z.names AS zip_names FROM files f "
+                                     "LEFT JOIN zip_contents z ON z.file_id = f.id WHERE f.course_id = ?")],
                 "pages": q("SELECT url, title, updated_at, locked FROM pages WHERE course_id = ?"),
                 "modules": q("SELECT id, name, position, unlock_at FROM modules WHERE course_id = ? "
                              "ORDER BY position IS NULL, position, id"),

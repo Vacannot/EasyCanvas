@@ -27,6 +27,7 @@ NAME_MAX = 30
 NUMBER_MATCH = 15
 NUMBER_CLASH = -15
 RECENT = 8
+ZIP_NAMES_MAX = 20  # names inside a zip count a little less than its own name
 SAME_FOLDER = (15, 10)  # same Canvas folder as a file already found: small folder (up to 8 files), up to 20; bigger: 0
 
 MAIN = 25     # points needed for the main list
@@ -274,38 +275,52 @@ def suggest(task, graph, wide=False):
         for w in tokens(name)[0]:
             df[w] = df.get(w, 0) + 1
     n_docs = max(len(all_names), 1)
+    def name_points(text):
+        """(points, the words to quote) for how well a name matches the task's name."""
+        spelled = {}
+        words, nums, years = tokens(text, spelled)
+        shared = t_words & words
+        points = 0.0
+        for w in shared:
+            points += min(12.0, 4.0 * math.log(1 + n_docs / df.get(w, 1)))
+        # Swedish compounds: "brandsäkerhet" and "säkerhet" share a long part
+        for a in t_words - shared:
+            for b in words - shared:
+                short, long_ = (a, b) if len(a) <= len(b) else (b, a)
+                if len(short) >= 6 and short != long_ and short in long_:
+                    points += min(10.0, 4.0 * math.log(1 + n_docs / df.get(short, 1)))
+                    shared = shared | {short}
+        reason_bits = sorted(spelled.get(w) or next((v for k, v in spelled.items() if w in k), w) for w in shared)
+        if shared and t_nums and nums:
+            if t_nums & nums:
+                points += NUMBER_MATCH
+                reason_bits += [str(n) for n in sorted(t_nums & nums)]
+            else:
+                points += NUMBER_CLASH  # "Uppgift 2" for "Inl. uppg. 3"
+        if t_years and years and t_years & years:
+            points += 3
+        return min(NAME_MAX, round(points)), reason_bits
+
     if t_words or t_nums:
         for kind, rows in (("file", graph["files"]), ("page", graph["pages"])):
             for row in rows:
                 key = row["id"] if kind == "file" else row["url"]
-                spelled = {}
-                words, nums, years = tokens(row["name"] if kind == "file" else row["title"], spelled)
-                shared = t_words & words
-                points = 0.0
-                for w in shared:
-                    points += min(12.0, 4.0 * math.log(1 + n_docs / df.get(w, 1)))
-                # Swedish compounds: "brandsäkerhet" and "säkerhet" share a long part
-                for a in t_words - shared:
-                    for b in words - shared:
-                        short, long_ = (a, b) if len(a) <= len(b) else (b, a)
-                        if len(short) >= 6 and short != long_ and short in long_:
-                            points += min(10.0, 4.0 * math.log(1 + n_docs / df.get(short, 1)))
-                            shared = shared | {short}
-                reason_bits = sorted(spelled.get(w) or next((v for k, v in spelled.items() if w in k), w) for w in shared)
-                if shared and t_nums and nums:
-                    if t_nums & nums:
-                        points += NUMBER_MATCH
-                        reason_bits += [str(n) for n in sorted(t_nums & nums)]
-                    else:
-                        points += NUMBER_CLASH  # "Uppgift 2" for "Inl. uppg. 3"
-                if t_years and years and t_years & years:
-                    points += 3
-                points = min(NAME_MAX, round(points))
+                points, reason_bits = name_points(row["name"] if kind == "file" else row["title"])
                 if points >= 5:
                     c = cand(kind, key)
                     add(c, points, "Name matches: " + ", ".join(f"“{b}”" for b in reason_bits))
                 elif points < 0 and (kind, key) in cands:
                     cands[(kind, key)]["score"] += points  # wrong number: push it down, no reason shown
+                elif kind == "file" and row.get("zip_names"):
+                    # the zip's own name says nothing: the folders and files inside it may ("lab2/main.m")
+                    parts = []
+                    for inner in row["zip_names"][:300]:
+                        bits = inner.replace("\\", "/").split("/")
+                        parts += bits[:-1] + [bits[-1].rsplit(".", 1)[0]]
+                    points, reason_bits = name_points(" ".join(dict.fromkeys(parts)))
+                    if points >= 5:
+                        add(cand("file", key), min(points, ZIP_NAMES_MAX),
+                            "Files inside match: " + ", ".join(f"“{b}”" for b in reason_bits))
 
     # 5: added shortly before the deadline (only adds to something already found, or as a weak hint)
     due = _when(task.get("due_at"))

@@ -52,6 +52,9 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   and code, and what's inside zip files), both for "Find where files belong" and for "Rank with AI" on that
   course's tasks. It finds more that way, for example when the lab instructions say which zip you need.
   Files you haven't downloaded are never read. Scanned PDFs have no text to read.
+  For zip files, the app also looks at the names of the files inside (for example `lab2/filter.m`), both in its
+  own rules and for the AI. For zips you haven't downloaded it asks Canvas for only the zip's table of contents
+  (its last few KB), and only when you start an AI search on that course.
 - **Taking quizzes.** Classic quizzes that show all questions at once can be taken in the app: start an
   attempt, answer (saved in Canvas as you go, with a timer if the quiz has one), turn in, see your score.
   **See answers** on any finished attempt shows your answers with right/wrong and points, as far as Canvas
@@ -119,6 +122,7 @@ variables are listed at the top of `settings.py`.
 | `office.py` | shows Word, PowerPoint and Excel files and zip contents (standard library only) |
 | `ai.py` | optional AI ranking: settings, keys (one per service, next to your token), the three kinds of provider (OpenAI-compatible, Anthropic, command-line tools) |
 | `ai_files.py` | the AI on one course: which courses it may work on (and whether it may read your downloaded files), "Find where files belong", the links it found |
+| `zipnames.py` | the names inside a zip: from a downloaded copy, or from just the end of the file in Canvas |
 | `pdftext.py`, `filetext.py` | text from downloaded files for the AI: a PDF reader with the standard library only, and Office, text, code and zip listings |
 | `groups.py` | joining and leaving groups; the people list |
 | `updates.py` | checking GitHub for a newer version and installing it |

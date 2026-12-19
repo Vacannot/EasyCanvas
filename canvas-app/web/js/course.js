@@ -387,12 +387,12 @@ function aiCourseControl(courseId) {
       return;
     }
     if (s.running) {  // the AI is at work (maybe started before you came to this page): show how far, ask again in a second
-      const { done, total, seconds } = s.running;
+      const { done, total, seconds, label } = s.running;
       const bar = el("progress", { max: total, "aria-label": "How far the AI has got" });
       if (total > 1) bar.value = done;  // one part: the bar just moves until the answer comes
       fill(box, el("div", { class: "ai-progress" }, bar,
         el("span", { class: "muted", role: "status" },
-          `Asking the AI${total > 1 ? `: part ${Math.min(done + 1, total)} of ${total}` : ""} · ${seconds} s`)));
+          `${label || `Asking the AI${total > 1 ? `: part ${Math.min(done + 1, total)} of ${total}` : ""}`} · ${seconds} s`)));
       setTimeout(() => { if (box.isConnected) refresh(); }, 1000);
       return;
     }

@@ -89,7 +89,7 @@ def privacy_note(provider, base_url):
     else:
         where = f"is sent to {host}"
     return (f"Ranking a task {where}: the task's name and description, and the names of the candidate files "
-            "and pages with their module names and a line of each page's text. Your Canvas token and grades "
+            "and pages with their module names (for zip files, the names of the files inside) and a line of each page's text. Your Canvas token and grades "
             "are never sent, and the text of your files only for courses where you turned on “Let the AI read "
             "files you've downloaded”.")
 
@@ -491,6 +491,8 @@ def build_prompt(task, description, candidates):
             bits.append("module: " + "; ".join(c["modules"][:2]))
         if c.get("folder"):
             bits.append("folder: " + c["folder"])
+        if c.get("contains"):
+            bits.append("contains: " + c["contains"])
         if c.get("reasons"):
             bits.append("found because: " + "; ".join(c["reasons"][:2]))
         if c.get("excerpt"):
@@ -555,6 +557,7 @@ def merge(candidates, ids, ranking, rule_main):
         row.pop("excerpt", None)
         row.pop("modules", None)
         row.pop("folder", None)
+        row.pop("contains", None)
         if score is not None and score >= AI_MAIN:
             main.append(row)
         elif (score is not None and score >= AI_MAYBE) or c["score"] >= rule_main:

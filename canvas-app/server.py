@@ -187,7 +187,17 @@ def make_handler(app):
     return Handler
 
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        """The page stopped waiting (a reload, or leaving the page during a slow AI answer): nothing went wrong,
+        so no traceback for that. Anything else is printed as before."""
+        import sys
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def make_server(app):
-    server = ThreadingHTTPServer(("127.0.0.1", app.port), make_handler(app))
+    server = Server(("127.0.0.1", app.port), make_handler(app))
     app.port = server.server_address[1]  # the real port, when asked for port 0 (any free port)
     return server
