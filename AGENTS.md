@@ -233,6 +233,9 @@ _Last updated: 2026-12-19_
   never deletes a git clone. Settings → "Quit EasyCanvas" (`POST /api/quit`, confirm). After an update restart
   (`CANVAS_APP_JUST_UPDATED=1`), no sync if the last one is under a day old and no current course has an older
   `SYNC_VERSION` (the user: only after updates, not every start). Tested with scratch folders, not a real install.
+- **Rename a course (2026-12-19):** "Rename…" on the course page; the name lives in `course_nicknames` (kept across
+  syncs) and the view `named_courses` (rebuilt at each start) gives every read query `name` = your name or Canvas's,
+  plus `canvas_name` and `nickname`. `POST /api/rename` ("" goes back to Canvas's name). Only in the app.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

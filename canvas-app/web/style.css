@@ -307,3 +307,5 @@ details.locked-files[open] > summary { margin-bottom: .4rem; }
 .bug-pictures li { display: flex; align-items: center; gap: .6rem; }
 .bug-pictures img { width: 5rem; height: 3.5rem; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; }
 .bug-extra .error:empty { display: none; }
+.rename-dialog input[type=text] { width: 100%; box-sizing: border-box; margin: .3rem 0; }
+.canvas-name { margin-top: -.6rem; }

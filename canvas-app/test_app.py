@@ -1700,6 +1700,32 @@ class QuitTests(ServerBase):
         self.assertEqual(stopped, [True])
 
 
+class RenameTests(ServerBase):
+    def get(self, path):
+        status, _, raw = self.request(path)
+        return json.loads(raw)
+
+    def test_rename_survives_sync_and_shows_everywhere(self):
+        course = self.get("/api/courses")["courses"][0]
+        cid, canvas_name = course["id"], course["name"]
+        self.assertEqual(self.post("/api/rename", {"course_id": cid, "name": "  My   course "}),
+                         (200, {"ok": True, "name": "My course"}))
+        self.syncer.run()  # a sync rewrites the courses table: the name must stay
+        course = next(c for c in self.get("/api/courses")["courses"] if c["id"] == cid)
+        self.assertEqual((course["name"], course["canvas_name"], course["nickname"]), ("My course", canvas_name, "My course"))
+        tasks = [t for t in self.get("/api/tasks")["tasks"] if t["course_id"] == cid]
+        self.assertTrue(tasks and all(t["course_name"] == "My course" for t in tasks))
+        self.assertEqual(self.post("/api/rename", {"course_id": cid, "name": ""})[1]["name"], None)
+        course = next(c for c in self.get("/api/courses")["courses"] if c["id"] == cid)
+        self.assertEqual((course["name"], course["nickname"]), (canvas_name, None))
+
+    def test_bad_requests(self):
+        self.assertEqual(self.post("/api/rename", {"course_id": 999999, "name": "x"})[0], 404)
+        self.assertEqual(self.post("/api/rename", {"course_id": "1", "name": "x"})[0], 400)
+        cid = self.get("/api/courses")["courses"][0]["id"]
+        self.assertEqual(self.post("/api/rename", {"course_id": cid, "name": "x" * 81})[0], 400)
+
+
 @unittest.skipUnless(os.name == "nt", "the installer is for Windows")
 class InstallTests(unittest.TestCase):
     """install.py and uninstall.py on scratch folders: real shortcut files, no registry, no real Start menu."""

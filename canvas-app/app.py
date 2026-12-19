@@ -560,6 +560,20 @@ class App:
             return HTTPStatus.CONFLICT, {"error": str(e)}
         return HTTPStatus.OK, {"ok": True}
 
+    def api_rename(self, query, body=None):
+        """Your own name for a course, only in the app ("" goes back to Canvas's name)."""
+        body = body or {}
+        course_id, name = body.get("course_id"), body.get("name")
+        if not isinstance(course_id, int) or not isinstance(name, str):
+            return HTTPStatus.BAD_REQUEST, {"error": "need course_id and name"}
+        name = " ".join(name.split())
+        if len(name) > 80:
+            return HTTPStatus.BAD_REQUEST, {"error": "Keep the name under 80 characters."}
+        if course_id not in self.cache.course_names():
+            return HTTPStatus.NOT_FOUND, {"error": "No such course."}
+        self.cache.set_nickname(course_id, name or None)
+        return HTTPStatus.OK, {"ok": True, "name": name or None}
+
     def api_hide(self, query, body=None):
         body = body or {}
         kind, item_id, hide = body.get("kind"), body.get("id"), body.get("hidden", True)
@@ -577,7 +591,7 @@ class App:
            "/api/file/render": api_file_render, "/api/file/zip": api_file_zip, "/api/ai": api_ai,
            "/api/ai/models": api_ai_models, "/api/quiz/status": api_quiz_status,
            "/api/quiz/attempt": api_quiz_attempt, "/api/quiz/review": api_quiz_review, "/api/update": api_update}
-    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide,
+    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide, "/api/rename": api_rename,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,
             "/api/rank": api_rank, "/api/quiz/start": api_quiz_start, "/api/quiz/answer": api_quiz_answer,

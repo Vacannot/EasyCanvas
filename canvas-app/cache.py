@@ -253,6 +253,10 @@ CREATE TABLE IF NOT EXISTS hidden (     -- tasks and courses you chose to hide (
     id    INTEGER NOT NULL,
     PRIMARY KEY (kind, id)
 );
+CREATE TABLE IF NOT EXISTS course_nicknames (  -- your own short names for courses (only in the app; kept across syncs)
+    course_id  INTEGER PRIMARY KEY,
+    name       TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS state (
     key     TEXT PRIMARY KEY,
     value   TEXT
@@ -348,6 +352,13 @@ class Cache:
                 have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
                 if col not in have:
                     db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+            # courses as the page shows them: your own name where you gave one (made again each start, so it has
+            # every column of courses, newer ones included)
+            cols = [r["name"] for r in db.execute("PRAGMA table_info(courses)") if r["name"] != "name"]
+            db.execute("DROP VIEW IF EXISTS named_courses")
+            db.execute("CREATE VIEW named_courses AS SELECT " + ", ".join(f"c.{c}" for c in cols) +
+                       ", COALESCE(n.name, c.name) AS name, c.name AS canvas_name, n.name AS nickname "
+                       "FROM courses c LEFT JOIN course_nicknames n ON n.course_id = c.id")
             # cache files from before search existed: build the index once
             if not db.execute("SELECT 1 FROM search LIMIT 1").fetchone():
                 for (course_id,) in db.execute("SELECT DISTINCT course_id FROM tasks UNION "
@@ -420,13 +431,13 @@ class Cache:
     def courses(self):
         with self.connect() as db:
             rows = db.execute(
-                "SELECT c.id, c.name, c.code, c.term, c.finished, c.html_url, c.total_score, c.total_grade, "
+                "SELECT c.id, c.name, c.canvas_name, c.nickname, c.code, c.term, c.finished, c.html_url, c.total_score, c.total_grade, "
                 "  c.total_hidden, s.synced_at, s.error, "
                 "  s.sync_version, s.notes, "
                 "  (SELECT COUNT(*) FROM tasks t WHERE t.course_id = c.id) AS task_count, "
                 "  (SELECT COUNT(*) FROM tasks t WHERE t.course_id = c.id AND t.status IN ('todo', 'missing')) "
                 "     AS open_count "
-                "FROM courses c LEFT JOIN course_sync s ON s.course_id = c.id "
+                "FROM named_courses c LEFT JOIN course_sync s ON s.course_id = c.id "
                 "ORDER BY c.finished, c.term_start DESC, c.name").fetchall()
         out = []
         for r in rows:
@@ -439,7 +450,7 @@ class Cache:
         query = ("SELECT t.id, t.course_id, c.name AS course_name, c.code AS course_code, t.name, t.kind, "
                  "t.due_at, t.unlock_at, t.lock_at, t.points, t.hand_in, t.status, t.late, t.score, t.grade, "
                  "t.submitted_at, t.locked, t.quiz_id, t.discussion_id, t.html_url "
-                 "FROM tasks t JOIN courses c ON c.id = t.course_id")
+                 "FROM tasks t JOIN named_courses c ON c.id = t.course_id")
         args = ()
         if course_id is not None:
             query += " WHERE t.course_id = ?"
@@ -505,7 +516,7 @@ class Cache:
     def announcements(self, since=None, limit=50):
         """Announcements of courses that aren't finished, newest first."""
         query = ("SELECT a.id, a.course_id, c.name AS course_name, c.code AS course_code, a.title, a.posted_at, "
-                 "a.author, a.excerpt, a.html_url FROM announcements a JOIN courses c ON c.id = a.course_id "
+                 "a.author, a.excerpt, a.html_url FROM announcements a JOIN named_courses c ON c.id = a.course_id "
                  "WHERE c.finished = 0")
         args = []
         if since:
@@ -532,7 +543,7 @@ class Cache:
         sql = ("SELECT s.kind, s.course_id, s.ref, s.url, c.name AS course_name, c.code AS course_code, "
                "  c.finished, highlight(search, 4, ?, ?) AS title, snippet(search, 5, ?, ?, '…', 14) AS snippet, "
                "  snippet(search, 6, ?, ?, '…', 10) AS place "
-               "FROM search s JOIN courses c ON c.id = s.course_id "
+               "FROM search s JOIN named_courses c ON c.id = s.course_id "
                "WHERE search MATCH ? " + ("AND s.course_id = ? " if course_id else "") +
                "ORDER BY c.finished, bm25(search, 0, 0, 0, 0, 10.0, 1.0, 3.0) LIMIT ?")
         marks = (HIT_START, HIT_END) * 3
@@ -547,7 +558,8 @@ class Cache:
     def course_names(self):
         """{course id: short name} (the course code when there is one), for sync progress."""
         with self.connect() as db:
-            return {r["id"]: r["code"] or r["name"] for r in db.execute("SELECT id, name, code FROM courses")}
+            return {r["id"]: r["nickname"] or r["code"] or r["name"]
+                    for r in db.execute("SELECT id, name, code, nickname FROM named_courses")}
 
     def file_versions(self, course_id):
         """{file id: row} for a course's files, and the ids you've downloaded, so sync can skip asking Canvas
@@ -573,7 +585,7 @@ class Cache:
         """Groups of one course, or yours in every course; yours first."""
         where, args = ("g.course_id = ?", (course_id,)) if course_id else ("g.mine = 1", ())
         with self.connect() as db:
-            rows = db.execute(f"SELECT g.*, c.name AS course_name FROM groups g JOIN courses c ON c.id = g.course_id "
+            rows = db.execute(f"SELECT g.*, c.name AS course_name FROM groups g JOIN named_courses c ON c.id = g.course_id "
                               f"WHERE {where} ORDER BY g.mine DESC, c.finished, g.name COLLATE NOCASE", args).fetchall()
         out = []
         for r in rows:
@@ -617,7 +629,7 @@ class Cache:
 
     def quiz(self, quiz_id):
         with self.connect() as db:
-            row = db.execute("SELECT q.*, c.name AS course_name FROM quizzes q JOIN courses c ON c.id = q.course_id "
+            row = db.execute("SELECT q.*, c.name AS course_name FROM quizzes q JOIN named_courses c ON c.id = q.course_id "
                              "WHERE q.id = ?", (quiz_id,)).fetchone()
         return dict(row) if row else None
 
@@ -647,13 +659,13 @@ class Cache:
 
     def discussion(self, discussion_id):
         with self.connect() as db:
-            row = db.execute("SELECT d.*, c.name AS course_name FROM discussions d JOIN courses c "
+            row = db.execute("SELECT d.*, c.name AS course_name FROM discussions d JOIN named_courses c "
                              "ON c.id = d.course_id WHERE d.id = ?", (discussion_id,)).fetchone()
         return dict(row) if row else None
 
     def page(self, course_id, url):
         with self.connect() as db:
-            row = db.execute("SELECT p.*, c.name AS course_name FROM pages p JOIN courses c ON c.id = p.course_id "
+            row = db.execute("SELECT p.*, c.name AS course_name FROM pages p JOIN named_courses c ON c.id = p.course_id "
                              "WHERE p.course_id = ? AND p.url = ?", (course_id, url)).fetchone()
         return dict(row) if row else None
 
@@ -663,7 +675,7 @@ class Cache:
             row = db.execute(
                 "SELECT t.*, c.name AS course_name, c.code AS course_code, c.html_url AS course_url, "
                 "  s.raw AS submission_raw "
-                "FROM tasks t JOIN courses c ON c.id = t.course_id "
+                "FROM tasks t JOIN named_courses c ON c.id = t.course_id "
                 "LEFT JOIN submissions s ON s.assignment_id = t.id WHERE t.id = ?", (task_id,)).fetchone()
         return dict(row) if row else None
 
@@ -684,7 +696,7 @@ class Cache:
         with self.connect() as db:
             row = db.execute(
                 "SELECT f.*, c.name AS course_name, c.html_url AS course_url FROM files f "
-                "LEFT JOIN courses c ON c.id = f.course_id WHERE f.id = ?", (file_id,)).fetchone()
+                "LEFT JOIN named_courses c ON c.id = f.course_id WHERE f.id = ?", (file_id,)).fetchone()
             dl = db.execute("SELECT * FROM downloads WHERE file_id = ?", (file_id,)).fetchone()
         if not row and not dl:
             return None
@@ -710,7 +722,7 @@ class Cache:
             rows = db.execute(
                 "SELECT f.*, d.size AS d_size, d.updated_at AS d_updated_at, d.modified_at AS d_modified_at, "
                 "  c.name AS course_name, c.code AS course_code "
-                "FROM downloads d JOIN files f ON f.id = d.file_id JOIN courses c ON c.id = f.course_id").fetchall()
+                "FROM downloads d JOIN files f ON f.id = d.file_id JOIN named_courses c ON c.id = f.course_id").fetchall()
         out = []
         for r in rows:
             r = dict(r)
@@ -729,6 +741,15 @@ class Cache:
         with self.connect() as db:
             db.execute("INSERT OR REPLACE INTO images (file_id, path, content_type, fetched_at) VALUES (?, ?, ?, ?)",
                        (file_id, path, content_type, time.time()))
+
+    # ---------- your own course names ----------
+    def set_nickname(self, course_id, name):
+        """Give a course your own name in the app (None or "" goes back to Canvas's name)."""
+        with self.connect() as db:
+            if name:
+                db.execute("INSERT OR REPLACE INTO course_nicknames (course_id, name) VALUES (?, ?)", (course_id, name))
+            else:
+                db.execute("DELETE FROM course_nicknames WHERE course_id = ?", (course_id,))
 
     # ---------- hidden tasks and courses ----------
     def hidden(self):

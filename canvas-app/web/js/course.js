@@ -300,9 +300,11 @@ async function renderCourse(id, tab) {
   const hidden = hiddenCourse(id);
   const head = [
     el("h1", {}, course.name),
+    course.nickname ? el("p", { class: "muted canvas-name" }, `In Canvas: ${course.canvas_name}`) : null,
     el("div", { class: "toolbar muted" },
       course.term ? el("span", {}, course.term) : null,
       outLink(course.html_url, "Open in Canvas"),
+      button("Rename…", () => renameCourse(course)),
       button(hidden ? "Show this course again" : "Hide this course", () => setHidden("course", id, !hidden)),
       course.synced_at ? el("span", { title: new Date(course.synced_at * 1000).toLocaleString() },
                             `Synced ${relativeTime(course.synced_at)}`) : el("span", {}, "Not synced yet"),
@@ -458,4 +460,40 @@ function aiPreviewDialog(courseId, more) {
     dlg.showModal();
     load();
   });
+}
+
+// Your own name for a course, only in the app (Canvas keeps its name; syncing doesn't undo yours).
+function renameCourse(course) {
+  const dialog = el("dialog", { class: "rename-dialog", "aria-labelledby": "rename-title" });
+  const input = el("input", { type: "text", id: "rename-name", maxlength: 80, value: course.nickname || course.name,
+                              autocomplete: "off" });
+  const msg = el("p", { class: "error", role: "alert" });
+  const save = async (name) => {
+    try {
+      await post("/api/rename", { course_id: course.id, name });
+    } catch (e) { msg.textContent = e.message; return; }
+    dialog.close();
+    await load();  // the new name everywhere: menu, task lists, search
+  };
+  const form = el("form", { method: "dialog" },
+    el("h2", { id: "rename-title" }, "Rename this course"),
+    el("p", { class: "muted" }, "The new name is only used in this app. Canvas, your teachers and classmates still see the course's own name."),
+    el("label", { for: "rename-name" }, "Name"), input,
+    el("p", { class: "muted small" }, `Canvas calls it: ${course.canvas_name || course.name}`),
+    msg,
+    el("div", { class: "toolbar" },
+      el("button", { type: "submit", class: "primary" }, "Save"),
+      course.nickname ? button("Use Canvas's name", () => save("")) : null,
+      button("Cancel", () => dialog.close())));
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = input.value.trim();
+    if (!name) { msg.textContent = "Type a name, or press “Use Canvas's name”."; return; }
+    save(name === (course.canvas_name || course.name) ? "" : name);
+  });
+  dialog.append(form);
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  input.select();
 }
