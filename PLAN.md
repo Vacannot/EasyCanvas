@@ -34,6 +34,9 @@ Things only you can do. The app works without them, but these steps aren't finis
   the app's Settings → AI ranking (provider OpenRouter, model `openrouter/free`), press "Save and test",
   then press "Rank with AI" on two or three tasks. Tell me if the order or the reasons look wrong.
   (Or, with no key at all: provider "Claude Code", which uses your Claude subscription.)
+- [ ] **AI on one course with a real AI.** With an AI set up, open a course where files are in odd places,
+  press "Let AI work on this course", then "Find where files belong" (read the text it will send first). Check a
+  few task pages: are the "Suggested by AI" files right? Remove the wrong ones and tell me how many there were.
 - [ ] **Join and leave a group (3.2).** None of your current courses has a group you can sign up for
   yourself (they're all "teachers choose"). When one does, open the course's Groups tab, press Join…,
   check in Canvas that you're in, then Leave… and check again. (The app asks before each change.)

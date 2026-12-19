@@ -87,6 +87,17 @@ CREATE TABLE IF NOT EXISTS ai_answers (
     answer      TEXT NOT NULL,          -- JSON: {"ranking": [[id, score, reason]], "model"}
     created_at  REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_links (    -- files the AI connected to tasks (ai_files.py), kept across syncs
+    course_id   INTEGER NOT NULL,
+    task_id     INTEGER NOT NULL,
+    file_id     INTEGER NOT NULL,
+    score       REAL NOT NULL,
+    reason      TEXT,
+    model       TEXT,
+    created_at  REAL NOT NULL,
+    removed     INTEGER NOT NULL DEFAULT 0, -- the user said it's wrong: stays out when the AI is asked again
+    PRIMARY KEY (task_id, file_id)
+);
 
 CREATE TABLE IF NOT EXISTS pages (
     course_id   INTEGER NOT NULL,
@@ -746,6 +757,34 @@ class Cache:
             db.execute("INSERT OR REPLACE INTO ai_answers (key, answer, created_at) VALUES (?, ?, ?)",
                        (key, json.dumps(answer), time.time()))
             db.execute("DELETE FROM ai_answers WHERE created_at < ?", (time.time() - 90 * 86400,))
+
+    # ---------- files the AI connected to tasks (ai_files.py) ----------
+    def ai_course_tasks(self, course_id):
+        with self.connect() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT id, name, kind, due_at, quiz_id, discussion_id, raw FROM tasks WHERE course_id = ?", (course_id,))]
+
+    def save_ai_links(self, course_id, links, model):
+        """Replace a course's AI links with [(task id, file id, score, reason)]. Links the user removed stay
+        removed."""
+        now = time.time()
+        with self.connect() as db:
+            db.execute("DELETE FROM ai_links WHERE course_id = ? AND removed = 0", (course_id,))
+            db.executemany("INSERT OR IGNORE INTO ai_links (course_id, task_id, file_id, score, reason, model, created_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           [(course_id, t, f, s, r, model, now) for t, f, s, r in links])
+
+    def ai_links(self, course_id):
+        """A course's AI links that weren't removed, with the file's name (files no longer listed are left out)."""
+        with self.connect() as db:
+            return [dict(r) for r in db.execute(
+                "SELECT l.task_id, l.file_id, l.score, l.reason, l.model, f.name, f.locked FROM ai_links l "
+                "JOIN files f ON f.id = l.file_id WHERE l.course_id = ? AND l.removed = 0 "
+                "ORDER BY l.task_id, l.score DESC", (course_id,))]
+
+    def remove_ai_link(self, task_id, file_id):
+        with self.connect() as db:
+            db.execute("UPDATE ai_links SET removed = 1 WHERE task_id = ? AND file_id = ?", (task_id, file_id))
 
     def page_bodies(self, course_id, urls):
         """{page url: body HTML} for some pages of a course."""

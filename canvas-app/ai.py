@@ -118,7 +118,8 @@ def _write_json(path, data, private=False):
 
 
 def load_config():
-    cfg = {"provider": "off", "base_url": "", "model": "", "agreed": []}
+    # courses / course_agreed: which courses the AI may work on, and what the user agreed to send (ai_files.py)
+    cfg = {"provider": "off", "base_url": "", "model": "", "agreed": [], "courses": [], "course_agreed": []}
     cfg.update({k: v for k, v in _read_json(settings.AI_CONFIG_FILE).items() if k in cfg})
     if cfg["provider"] not in PROVIDERS:
         cfg["provider"] = "off"

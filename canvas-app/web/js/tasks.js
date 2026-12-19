@@ -141,15 +141,23 @@ function yourWork(t) {
       c.files.length ? el("div", { class: "muted" }, c.files.map((n) => `📎 ${n}`).join("  ")) : null))) : null);
 }
 
-function materialRow(c, courseId) {
+function materialRow(c, courseId, taskId) {
   const href = c.type === "file" ? `#/file/${c.id}` : pageUrl(courseId, c.url);
-  return el("li", {},
+  const li = el("li", {},
     el("div", {}, el("span", { class: "kind" }, c.type === "file" ? "File" : "Page"),
       el("a", { href }, c.name),
       c.locked ? el("span", { class: "muted" }, " · locked") : null,
       c.downloaded ? el("span", { class: "muted" }, " · downloaded") : null),
     c.ai_reason ? el("div", { class: "why ai-why" }, `AI: ${c.ai_reason}`) : null,
-    el("div", { class: "why" }, c.reasons.join(" · ")));
+    c.ai_link ? el("div", { class: "why ai-why ai-link" }, `Suggested by AI: ${c.ai_link} `,
+      action("Remove", async () => {  // a wrong link: gone for good, also when the AI looks again
+        await post("/api/ai/link/remove", { task_id: taskId, file_id: c.id });
+        const list = li.parentElement;
+        if (c.reasons.length) li.querySelector(".ai-link").remove(); else li.remove();
+        if (!list.children.length) list.closest(".ai-found")?.remove();
+      }, "link")) : null,
+    c.reasons.length ? el("div", { class: "why" }, c.reasons.join(" · ")) : null);
+  return li;
 }
 
 function materialPanel(t, ranked) {
@@ -180,10 +188,13 @@ function materialPanel(t, ranked) {
   fill(panel,
     el("h2", {}, "Material for this task"),
     aiBar,
-    m.main.length ? el("ul", { class: "items" }, m.main.map((c) => materialRow(c, t.course_id)))
+    m.main.length ? el("ul", { class: "items" }, m.main.map((c) => materialRow(c, t.course_id, t.id)))
                   : el("p", { class: "empty" }, ranked ? "The AI didn't find anything that clearly belongs to this task." : "Nothing found that clearly belongs to this task."),
     m.maybe.length ? el("details", { open: ranked && !m.main.length ? "" : null }, el("summary", {}, `Maybe related (${m.maybe.length})`),
-                        el("ul", { class: "items" }, m.maybe.map((c) => materialRow(c, t.course_id)))) : null);
+                        el("ul", { class: "items" }, m.maybe.map((c) => materialRow(c, t.course_id, t.id)))) : null,
+    (t.material.ai || []).length ? el("section", { class: "ai-found" },
+      el("h3", {}, `Found by AI elsewhere in the course (${t.material.ai.length})`),
+      el("ul", { class: "items" }, t.material.ai.map((c) => materialRow(c, t.course_id, t.id)))) : null);
   return panel;
 }
 

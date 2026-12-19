@@ -295,6 +295,7 @@ async function renderCourse(id, tab) {
       course.synced_at ? el("span", { title: new Date(course.synced_at * 1000).toLocaleString() },
                             `Synced ${relativeTime(course.synced_at)}`) : el("span", {}, "Not synced yet"),
       course.error ? el("span", { class: "error" }, `Last sync failed: ${course.error}`) : null),
+    aiCourseControl(id),
     courseTabs(id, tab),
   ];
   if (tab === "tasks") {
@@ -356,4 +357,74 @@ async function renderPage(courseId, url) {
       outLink(p.html_url, "Open in Canvas")),
     p.locked ? el("p", { class: "note" }, "This page is locked in Canvas.") : null,
     p.fetched ? contentFrame(p.html, "This page is empty.") : el("p", { class: "empty" }, "This page's text isn't synced yet. Press Sync."));
+}
+
+// ---------- AI work on one course (ai_files.py) ----------
+// Shown only when an AI provider is set up. The AI works only on courses the user turns it on for, and only
+// when they press "Find where files belong". Before the first run the exact text to be sent is shown.
+function aiCourseControl(courseId) {
+  const box = el("div", { class: "ai-course" });
+  const show = (s) => {
+    if (!s.ready) { box.replaceChildren(); return; }
+    if (!s.opted_in) {
+      fill(box, action("Let AI work on this course", async () => show(await post("/api/ai/course", { course_id: courseId, on: true }))),
+        el("span", { class: "muted" }, " It can then look for files that belong to tasks but were put somewhere else. Nothing is sent until you ask."));
+      return;
+    }
+    const last = s.last_run;
+    fill(box,
+      el("span", {}, "AI works on this course. "),
+      last ? el("span", { class: "muted" }, `${s.links} file${s.links === 1 ? "" : "s"} connected to tasks, by ${last.model} ${relativeTime(last.at)}. `)
+           : el("span", { class: "muted" }, "Not run yet. "),
+      action(last ? "Look again" : "Find where files belong", () => aiCourseRun(courseId, show, !!(last && last.more), !!last)),
+      action("Stop", async () => show(await post("/api/ai/course", { course_id: courseId, on: false })), "link"));
+  };
+  api(`/api/ai/course?id=${courseId}`).then(show).catch(() => {});
+  return box;
+}
+
+async function aiCourseRun(courseId, show, more, fresh) {
+  const resp = await fetch("/api/ai/course/run", { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" },
+                                                   body: JSON.stringify({ course_id: courseId, more, fresh }) });
+  const body = await resp.json().catch(() => ({}));
+  if (body.needs_agreement) {
+    const choice = await aiPreviewDialog(courseId, more);
+    if (!choice) return;
+    show(await post("/api/ai/course/run", { course_id: courseId, more: choice.more, fresh, agree: true }));
+    return;
+  }
+  if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+  show(body);
+}
+
+// Shows exactly what will be sent; resolves to { more } when the user agrees, or null.
+function aiPreviewDialog(courseId, more) {
+  return new Promise((resolve) => {
+    const note = el("p", {});
+    const text = el("pre", { class: "ai-preview-text", tabindex: "0" }, "Loading…");
+    const load = async () => {
+      try {
+        const p = await api(`/api/ai/course/preview?id=${courseId}&more=${box.checked ? 1 : 0}`);
+        note.textContent = p.note;
+        text.textContent = [`Instructions to the AI:\n${p.system}`,
+          ...p.prompts.map((t, i) => (p.prompts.length > 1 ? `Question ${i + 1} of ${p.prompts.length}:\n` : "Question:\n") + t)].join("\n\n");
+      } catch (e) {
+        text.textContent = e.message;
+      }
+    };
+    const box = el("input", { type: "checkbox", checked: more, onchange: load });
+    const dlg = el("dialog", { class: "ai-preview", "aria-label": "What will be sent to the AI" },
+      el("h2", {}, "What will be sent to the AI"),
+      note,
+      el("label", {}, box, " Also send the first lines of each task's description (helps the AI, but sends more)"),
+      text,
+      el("div", { class: "toolbar" },
+        button("Send and find where files belong", () => { dlg.close(); resolve({ more: box.checked }); }),
+        button("Cancel", () => { dlg.close(); resolve(null); }, "link")));
+    dlg.addEventListener("cancel", () => resolve(null));
+    dlg.addEventListener("close", () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+    load();
+  });
 }
