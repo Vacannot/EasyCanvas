@@ -1458,7 +1458,8 @@ class AICourseTests(ServerBase):
         return " ".join(json.dumps(r[3]) for r in self.ai.requests if r[0] == "POST")
 
     def test_button_only_with_a_provider(self):
-        self.assertEqual(self.status(1), {"ready": False, "provider": "off", "opted_in": False, "last_run": None, "links": 0})
+        self.assertEqual(self.status(1), {"ready": False, "provider": "off", "opted_in": False, "last_run": None, "links": 0,
+                                          "running": None})
         self.assertEqual(self.post("/api/ai/course", {"course_id": 1, "on": True})[0], 409, "no provider: can't turn it on")
         self.setup_fake()
         self.assertEqual((self.status(1)["ready"], self.status(1)["opted_in"]), (True, False), "off until the user says")
@@ -1546,6 +1547,28 @@ class AICourseTests(ServerBase):
         self.post("/api/ai/course", {"course_id": 1, "on": False})
         self.assertEqual(json.loads(self.request(f"/api/task?id={task['id']}")[2])["material"]["ai"], [])
         self.assertEqual(self.status(1)["links"], 0)
+
+    def test_progress_while_the_ai_works(self):
+        """The course status says how far a run has got, for the page's progress bar."""
+        import ai
+        self.setup_fake()
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        seen = []
+
+        class SlowAI:
+            def chat(inner, system, prompt, max_tokens):
+                seen.append(self.status(1)["running"])  # asked over HTTP while the run is going
+                return json.dumps({"links": []}), "fake-model"
+        real = ai.client
+        ai.client = lambda: SlowAI()
+        try:
+            status, out = self.post("/api/ai/course/run", {"course_id": 1, "agree": True, "fresh": True})
+        finally:
+            ai.client = real
+        self.assertEqual(status, 200, out)
+        self.assertEqual([(r["done"], r["total"]) for r in seen], [(0, 1)])
+        self.assertIn("seconds", seen[0])
+        self.assertIsNone(self.status(1)["running"], "gone when the run ends")
 
     def test_big_course_in_parts(self):
         import ai_files

@@ -213,7 +213,9 @@ _Last updated: 2026-12-19_
   only if the user ticks that in the preview dialog. Before the first run per course (and per names/descriptions
   choice and provider) the page shows the exact text (`/api/ai/course/preview`) and the user agrees (`course_agreed`).
   Links scoring ≥ 6 go in the cache table `ai_links` (kept across syncs); the task page shows them under "Material
-  for this task" ("Suggested by AI: reason", on a rules' entry or in "Found by AI elsewhere in the course") with
+  for this task" ("Suggested by AI: reason", on a rules' entry or at the top of the "Maybe related" drawer, which is open by
+  default and says that AI guesses appear there; the course box shows a progress bar from `running` in
+  `/api/ai/course` while a run lasts) with
   Remove (`removed = 1`, stays out on later runs). Links show only while the course is opted in. Every run checks the
   opt-in in `Placer.run`; a test makes sure a not-opted-in course never reaches the fake AI. Routes are registered from
   `ai_files.GET/POST` into `App`. 85 tests pass on 3.12 and 3.9. Tried in the browser on a copy of the real cache

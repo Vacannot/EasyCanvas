@@ -219,6 +219,7 @@ class Placer:
     def __init__(self, cache):
         self.cache = cache
         self._busy = threading.Lock()
+        self.progress = {}  # course id: {"done", "total", "started_at"} while a run is going (for the page's bar)
 
     def _inputs(self, course_id, more):
         course = next((c for c in self.cache.courses() if c["id"] == course_id), None)
@@ -253,6 +254,7 @@ class Placer:
             raise ai.AIError("The AI is already working on a course. Wait for it to finish.")
         try:
             start, found, model, cached = time.time(), [], cfg["model"], True
+            self.progress[course_id] = {"done": 0, "total": len(prompts), "started_at": start}
             for prompt, tids, fids in prompts:
                 key = hashlib.sha256(json.dumps(["files", cfg["base_url"], cfg["model"], SYSTEM, prompt])
                                      .encode("utf-8")).hexdigest()
@@ -265,7 +267,9 @@ class Placer:
                     self.cache.save_ai_answer(key, {"links": links, "model": model})
                     cached = False
                 found += [tuple(x) for x in links]
+                self.progress[course_id]["done"] += 1
         finally:
+            self.progress.pop(course_id, None)
             self._busy.release()
         known_tasks = {t["id"] for t in graph["tasks"]}
         known_files = {f["id"] for f in graph["files"]}
@@ -277,12 +281,14 @@ class Placer:
         return info
 
 
-def status(cache, course_id):
+def status(cache, course_id, placer=None):
     s = ai.public_settings()
     on = course_id in opted_in()
+    running = placer.progress.get(course_id) if placer else None
     return {"ready": s["ready"], "provider": s["provider"], "opted_in": on,
             "last_run": cache.get_state(f"ai_files:{course_id}") if on else None,
-            "links": len(cache.ai_links(course_id)) if on else 0}
+            "links": len(cache.ai_links(course_id)) if on else 0,
+            "running": dict(running, seconds=round(time.time() - running["started_at"])) if running else None}
 
 
 def add_to_material(cache, task, material, downloads):
@@ -313,7 +319,7 @@ def api_status(app, query, body=None):
     course_id = _int(query, "id")
     if course_id is None:
         return HTTPStatus.BAD_REQUEST, {"error": "need id"}
-    return HTTPStatus.OK, status(app.cache, course_id)
+    return HTTPStatus.OK, status(app.cache, course_id, _placer(app))
 
 
 def api_preview(app, query, body=None):

@@ -152,9 +152,13 @@ function materialRow(c, courseId, taskId) {
     c.ai_link ? el("div", { class: "why ai-why ai-link" }, `Suggested by AI: ${c.ai_link} `,
       action("Remove", async () => {  // a wrong link: gone for good, also when the AI looks again
         await post("/api/ai/link/remove", { task_id: taskId, file_id: c.id });
-        const list = li.parentElement;
+        const drawer = li.closest("details.maybe");
         if (c.reasons.length) li.querySelector(".ai-link").remove(); else li.remove();
-        if (!list.children.length) list.closest(".ai-found")?.remove();
+        if (drawer) {  // keep the drawer's count right
+          const left = drawer.querySelectorAll("ul.items > li").length;
+          drawer.querySelector("summary").textContent = `Maybe related (${left})`;
+          if (!left) drawer.querySelector("ul.items")?.replaceWith(el("p", { class: "empty" }, "Nothing here for this task."));
+        }
       }, "link")) : null,
     c.reasons.length ? el("div", { class: "why" }, c.reasons.join(" · ")) : null);
   return li;
@@ -190,12 +194,20 @@ function materialPanel(t, ranked) {
     aiBar,
     m.main.length ? el("ul", { class: "items" }, m.main.map((c) => materialRow(c, t.course_id, t.id)))
                   : el("p", { class: "empty" }, ranked ? "The AI didn't find anything that clearly belongs to this task." : "Nothing found that clearly belongs to this task."),
-    m.maybe.length ? el("details", { open: ranked && !m.main.length ? "" : null }, el("summary", {}, `Maybe related (${m.maybe.length})`),
-                        el("ul", { class: "items" }, m.maybe.map((c) => materialRow(c, t.course_id, t.id)))) : null,
-    (t.material.ai || []).length ? el("section", { class: "ai-found" },
-      el("h3", {}, `Found by AI elsewhere in the course (${t.material.ai.length})`),
-      el("ul", { class: "items" }, t.material.ai.map((c) => materialRow(c, t.course_id, t.id)))) : null);
+    maybeDrawer(t, [...(t.material.ai || []), ...m.maybe]));
   return panel;
+}
+
+// "Maybe related": open from the start. The rules' less certain finds, and the files the AI linked to this task
+// from elsewhere in the course (first, marked "Suggested by AI").
+function maybeDrawer(t, list) {
+  return el("details", { class: "maybe", open: "" },
+    el("summary", {}, `Maybe related (${list.length})`),
+    el("p", { class: "muted small" },
+      "Files that might belong to this task but aren't certain. This is also where files the AI guessed belong ",
+      "here show up, marked “Suggested by AI”. Check them before you rely on them, and press Remove on a wrong one."),
+    list.length ? el("ul", { class: "items" }, list.map((c) => materialRow(c, t.course_id, t.id)))
+                : el("p", { class: "empty" }, "Nothing here for this task."));
 }
 
 async function renderTask(id) {

@@ -376,6 +376,7 @@ async function renderPage(courseId, url) {
 // when they press "Find where files belong". Before the first run the exact text to be sent is shown.
 function aiCourseControl(courseId) {
   const box = el("div", { class: "ai-course" });
+  const refresh = () => api(`/api/ai/course?id=${courseId}`).then(show).catch(() => {});
   const show = (s) => {
     if (!s.ready) { box.replaceChildren(); return; }
     if (!s.opted_in) {
@@ -383,29 +384,47 @@ function aiCourseControl(courseId) {
         el("span", { class: "muted" }, " It can then look for files that belong to tasks but were put somewhere else. Nothing is sent until you ask."));
       return;
     }
+    if (s.running) {  // the AI is at work (maybe started before you came to this page): show how far, ask again in a second
+      const { done, total, seconds } = s.running;
+      const bar = el("progress", { max: total, "aria-label": "How far the AI has got" });
+      if (total > 1) bar.value = done;  // one part: the bar just moves until the answer comes
+      fill(box, el("div", { class: "ai-progress" }, bar,
+        el("span", { class: "muted", role: "status" },
+          `Asking the AI${total > 1 ? `: part ${Math.min(done + 1, total)} of ${total}` : ""} · ${seconds} s`)));
+      setTimeout(() => { if (box.isConnected) refresh(); }, 1000);
+      return;
+    }
     const last = s.last_run;
     fill(box,
       el("span", {}, "AI works on this course. "),
       last ? el("span", { class: "muted" }, `${s.links} file${s.links === 1 ? "" : "s"} connected to tasks, by ${last.model} ${relativeTime(last.at)}. `)
            : el("span", { class: "muted" }, "Not run yet. "),
-      action(last ? "Look again" : "Find where files belong", () => aiCourseRun(courseId, show, !!(last && last.more), !!last)),
+      action(last ? "Look again" : "Find where files belong", () => aiCourseRun(courseId, show, refresh, box, !!(last && last.more), !!last)),
       action("Stop", async () => show(await post("/api/ai/course", { course_id: courseId, on: false })), "link"));
   };
-  api(`/api/ai/course?id=${courseId}`).then(show).catch(() => {});
+  refresh();
   return box;
 }
 
-async function aiCourseRun(courseId, show, more, fresh) {
-  const resp = await fetch("/api/ai/course/run", { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" },
-                                                   body: JSON.stringify({ course_id: courseId, more, fresh }) });
-  const body = await resp.json().catch(() => ({}));
+async function aiCourseRun(courseId, show, refresh, box, more, fresh) {
+  const send = (extra) => {
+    const run = fetch("/api/ai/course/run", { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" },
+                                             body: JSON.stringify({ course_id: courseId, more, fresh, ...extra }) });
+    setTimeout(refresh, 400);  // the progress bar takes over while the AI works
+    return run.then(async (resp) => ({ resp, body: await resp.json().catch(() => ({})) }));
+  };
+  const failed = async (message) => {
+    await refresh();
+    box.append(el("p", { class: "error" }, message));
+  };
+  let { resp, body } = await send({});
   if (body.needs_agreement) {
     const choice = await aiPreviewDialog(courseId, more);
     if (!choice) return;
-    show(await post("/api/ai/course/run", { course_id: courseId, more: choice.more, fresh, agree: true }));
-    return;
+    more = choice.more;
+    ({ resp, body } = await send({ more: choice.more, agree: true }));
   }
-  if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
+  if (!resp.ok) { await failed(body.error || `HTTP ${resp.status}`); return; }
   show(body);
 }
 
