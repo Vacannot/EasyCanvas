@@ -39,6 +39,7 @@ from quizzes import QuizError, Quizzes
 from updates import UpdateError, Updater
 from server import _int, make_server
 from settings import SetupError
+import sync
 from sync import Syncer
 
 log = logging.getLogger("canvas-app")
@@ -53,6 +54,7 @@ class App:
         self.updater = updater
         self.restart_requested = False
         self.on_restart = None  # set by main(): stops the server so it can start again
+        self.on_quit = None     # set by main(): stops the server (the app may run with no window to close)
         if quizzes:
             quizzes.clean = self.clean  # question texts are cleaned like every other Canvas text
         self.ranker = ai.Ranker(cache)
@@ -285,6 +287,14 @@ class App:
         if self.on_restart:
             self.on_restart()
         return HTTPStatus.OK, {"ok": True, "current": version}
+
+    def api_quit(self, query, body=None):
+        """Stop the app (from Settings): when it runs in the background there's no window to close."""
+        if (body or {}).get("confirm") is not True:
+            return HTTPStatus.BAD_REQUEST, {"error": "need confirm: true"}
+        if self.on_quit:
+            self.on_quit()
+        return HTTPStatus.OK, {"ok": True}
 
     # ---------- AI ranking (optional) ----------
     def api_ai(self, query, body=None):
@@ -572,7 +582,7 @@ class App:
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,
             "/api/rank": api_rank, "/api/quiz/start": api_quiz_start, "/api/quiz/answer": api_quiz_answer,
             "/api/quiz/turn-in": api_quiz_turn_in, "/api/update/check": api_update_check,
-            "/api/update/install": api_update_install}
+            "/api/update/install": api_update_install, "/api/quit": api_quit}
     GET.update(ai_files.GET)    # the per-course AI work (ai_files.py)
     POST.update(ai_files.POST)
 
@@ -594,6 +604,12 @@ def main(argv=None):
     parser.add_argument("--no-browser", action="store_true", help="don't open the browser")
     parser.add_argument("--no-sync", action="store_true", help="don't sync on start")
     args = parser.parse_args(argv)
+    if sys.stdout is None or sys.stderr is None:  # started without a console window (pythonw): write to a log file
+        settings.DATA_DIR.mkdir(parents=True, exist_ok=True)
+        log_file = open(settings.DATA_DIR / "app.log", "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or log_file
+        sys.stderr = sys.stderr or log_file
+    just_updated = os.environ.pop("CANVAS_APP_JUST_UPDATED", None) == "1"
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     mimetypes.add_type("application/javascript", ".js")  # Windows' registry sometimes says text/plain
 
@@ -613,13 +629,21 @@ def main(argv=None):
             return
         sys.exit(f"Could not start on port {args.port} ({e}). Another program is using it: "
                  f"try --port {args.port + 1}.")
-    print(f"Canvas study app: {url}  (keep this window open; Ctrl+C or closing it stops the app)")
+    if sys.stdout.isatty():
+        print(f"Canvas study app: {url}  (keep this window open; Ctrl+C or closing it stops the app)")
+    else:
+        print(f"Canvas study app: {url}  (running in the background; Settings > Quit EasyCanvas stops it)")
     if settings.token_source() is None:
         print("No Canvas token yet: the page will show you how to connect.")
     app.on_restart = lambda: threading.Timer(0.8, server.shutdown).start()
+    app.on_quit = lambda: threading.Timer(0.5, server.shutdown).start()
     if not os.environ.get("CANVAS_APP_NO_UPDATE_CHECK"):
         app.updater.check_in_background()  # asks GitHub once; nothing personal is sent
-    if not args.no_sync:
+    if args.no_sync:
+        pass
+    elif just_updated and not sync.sync_needed_after_update(cache):
+        print("Just updated, and the last sync is less than a day old: not syncing now (press Sync for fresh data).")
+    else:
         syncer.start()
     if not args.no_browser:
         threading.Timer(0.5, webbrowser.open, (url,)).start()
@@ -640,10 +664,11 @@ def _restart(args):
     if args.no_sync:
         argv.append("--no-sync")
     print("Updated. Starting the new version...", flush=True)
+    env = dict(os.environ, CANVAS_APP_JUST_UPDATED="1")  # an environment variable, so older versions just ignore it
     if os.name == "nt":
-        subprocess.Popen(argv, cwd=str(Path(__file__).resolve().parent))  # shares this console window
+        subprocess.Popen(argv, cwd=str(Path(__file__).resolve().parent), env=env)  # shares this console window
     else:
-        os.execv(sys.executable, argv)  # replaces this process, same terminal
+        os.execve(sys.executable, argv, env)  # replaces this process, same terminal
 
 
 if __name__ == "__main__":

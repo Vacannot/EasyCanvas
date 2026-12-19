@@ -385,6 +385,20 @@ def quote_page(url):
     return quote(url, safe="")
 
 
+UPDATE_SKIP_SYNC = 24 * 3600  # right after an update, no sync on start if the last one is newer than this
+
+
+def sync_needed_after_update(cache, now=None):
+    """Right after an update restarts the app: sync only if the last sync is over a day old, or if the new version
+    syncs things the old one didn't (a current course synced with an older SYNC_VERSION)."""
+    now = now or time.time()
+    last = cache.get_state("last_sync")
+    if not last or now - last > UPDATE_SKIP_SYNC:
+        return True
+    return any((c.get("sync_version") or 0) < SYNC_VERSION for c in cache.courses()
+               if c.get("synced_at") and not c.get("finished"))
+
+
 class Syncer:
     """Runs one sync at a time in the background and reports how far it got."""
 

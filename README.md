@@ -13,21 +13,35 @@ Canvas itself (and, only if you turn it on, to the AI service you choose).
   (unzip it and keep the folders inside together)
 - **Or with Git:** `git clone https://github.com/Vacannot/EasyCanvas.git`
 
-You need **Python 3.9 or newer** (free, from https://www.python.org/downloads/). Nothing else to install.
-
 ## Get started with the study app
+
+### Windows: install it
+
+1. [Download the ZIP](https://github.com/Vacannot/EasyCanvas/archive/refs/heads/main.zip) and unzip it
+   (right-click → Extract All).
+2. Double-click **`Install EasyCanvas.bat`**. If Windows warns about an unknown file, choose
+   More info → Run anyway. If Python isn't on your computer, it offers to install it for you.
+3. Answer two questions: a desktop shortcut, and whether EasyCanvas should **start in the background when you
+   log in** (then it's always ready and syncs once at log-in). No admin rights needed.
+4. Open **EasyCanvas** from the Start menu or the desktop. It opens in its own window and shows how to make a
+   Canvas access token (Canvas → Account → Settings → New access token). Paste it and press Connect.
+5. The first sync takes a few minutes. After that the app opens instantly and a sync takes about 20 seconds.
+
+To stop it: Settings → Quit EasyCanvas. To remove it: Windows Settings → Apps, or "Uninstall EasyCanvas" in the
+Start menu (it asks before removing your token and data). The app updates itself from its own Update button.
+
+### Mac, Linux, or without installing
+
+You need **Python 3.9 or newer** (free, from https://www.python.org/downloads/). Nothing else to install.
 
 1. Open the `canvas-app` folder.
 2. Start it:
    - **Windows:** double-click `start.bat`.
    - **Mac:** double-click `start.command` (the first time, right-click it and choose Open).
    - **Linux:** run `bash start.command` in a terminal. Step by step: [canvas-app/LINUX.md](canvas-app/LINUX.md).
-3. Your browser opens the app. It shows how to make a Canvas access token (Canvas → Account → Settings →
-   New access token). Paste it and press Connect.
-4. The first sync takes a few minutes. After that the app opens instantly and a sync takes about 20 seconds.
+3. Your browser opens the app; continue from step 4 above. Keep the window from step 2 open while you use it.
 
-Keep the window that opened in step 2 open while you use the app. More in
-[canvas-app/README.md](canvas-app/README.md).
+More in [canvas-app/README.md](canvas-app/README.md).
 
 ## What's in here
 

@@ -61,7 +61,13 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
 
 ## Get started
 
-You need **Python 3.9 or newer** (free, from https://www.python.org/downloads/; on Windows tick
+**On Windows, the easiest way:** double-click `Install EasyCanvas.bat` in the main `EasyCanvas` folder. It installs
+Python if needed, copies the app to `%LOCALAPPDATA%\Programs\EasyCanvas` (a git clone is used where it is),
+adds Start-menu and desktop shortcuts that open the app in its own window (`launch.py`: Edge or Chrome without
+tabs), and can start it in the background at log-in. It's listed under Windows Settings → Apps for uninstalling
+(`uninstall.py`, which asks before removing your token and data). Your data is never touched by installing again.
+
+Without installing, you need **Python 3.9 or newer** (free, from https://www.python.org/downloads/; on Windows tick
 **Add python.exe to PATH** while installing). Nothing else to install.
 
 1. Get the whole `EasyCanvas` folder from https://github.com/Vacannot/EasyCanvas: press **Code → Download
@@ -80,7 +86,10 @@ When the token expires, the app asks for a new one. **Settings** (top right) has
 removes the token and everything the app saved on your computer.
 
 Double-clicking `start.bat` again while the app is running just opens the page. To stop the app, close
-its window (or press Ctrl+C in it).
+its window (or press Ctrl+C in it), or use Settings → Quit EasyCanvas (the only way when it runs in the background).
+
+After the app updates itself it restarts, and skips the start-up sync if the last sync is less than a day old
+(unless the new version needs data the old one didn't fetch).
 
 ### From a terminal
 
@@ -113,6 +122,8 @@ variables are listed at the top of `settings.py`.
 | `cache.py` | the SQLite cache (`data\cache.sqlite3`) |
 | `settings.py` | settings (environment variables), the token, the setup screen's sign-in and "forget my data" |
 | `start.bat`, `start.command` | double-click start for Windows and Mac (checks for Python first) |
+| `install.py`, `uninstall.py` | Windows install for this user (shortcuts, start at log-in, Settings → Apps entry) and its removal; started by `Install EasyCanvas.bat` |
+| `launch.py` | what the shortcuts run: starts the app in the background if needed (output in `data\app.log`) and opens it in its own window |
 | `web\` | the page: plain HTML, CSS and JavaScript, no build step. `web\js\` has one script per area (`core.js` shared helpers … `main.js` routing and start-up), loaded in order by `index.html` |
 | `test_app.py` | offline tests with a fake Canvas: `python test_app.py` |
 

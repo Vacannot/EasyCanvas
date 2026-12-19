@@ -223,6 +223,16 @@ _Last updated: 2026-12-19_
   opt-in in `Placer.run`; a test makes sure a not-opted-in course never reaches the fake AI. Routes are registered from
   `ai_files.GET/POST` into `App`. 85 tests pass on 3.12 and 3.9. Tried in the browser on a copy of the real cache
   (button, preview, a stored link, Remove); not yet run against a real AI.
+- **Windows install (2026-12-19):** `Install EasyCanvas.bat` (repo root; finds Python 3.9+, else offers
+  `winget install Python.Python.3.12 --scope user`) runs `canvas-app/install.py`: a ZIP copy goes to
+  `%LOCALAPPDATA%\Programs\EasyCanvas` (data never copied over), a git clone is used in place. Shortcuts (made via
+  PowerShell WScript.Shell) run `pythonw launch.py`, which starts `app.py --no-browser` in the background if
+  needed (output to `data/app.log`) and opens Edge/Chrome `--app=` (no tabs). Optional Startup-folder shortcut
+  `launch.py --background` (the user chose this over a real Windows service, and a .bat over a built Setup.exe).
+  HKCU Uninstall key for Settings → Apps; `uninstall.py` removes what `.install.json` lists, keeps data unless asked,
+  never deletes a git clone. Settings → "Quit EasyCanvas" (`POST /api/quit`, confirm). After an update restart
+  (`CANVAS_APP_JUST_UPDATED=1`), no sync if the last one is under a day old and no current course has an older
+  `SYNC_VERSION` (the user: only after updates, not every start). Tested with scratch folders, not a real install.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

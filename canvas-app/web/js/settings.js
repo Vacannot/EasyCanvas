@@ -105,6 +105,14 @@ function renderSettings() {
       el("div", { class: "shortcuts" }, SHORTCUTS.flatMap(([keys, what]) =>
         [el("span", {}, keys.split(/\s+/).map((k) => el("kbd", {}, k))), el("span", {}, what)]))),
     el("section", {},
+      el("h2", {}, "Stop the app"),
+      el("p", {}, "EasyCanvas keeps running after you close this window (for example when it starts at log-in). This stops it until you open it again."),
+      el("p", {}, action("Quit EasyCanvas", async () => {
+        if (!confirm("Stop EasyCanvas? Open it again from the Start menu or the desktop.")) return;
+        await post("/api/quit", { confirm: true });
+        fill(main(), el("h1", {}, "EasyCanvas has stopped"), el("p", {}, "You can close this window."));
+      }))),
+    el("section", {},
       el("h2", {}, "Your data"),
       el("p", {}, "Removes the saved token, the cached courses, your downloads and everything else the app stores on this computer. Nothing in Canvas is changed."),
       el("p", {}, forget)));

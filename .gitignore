@@ -36,3 +36,4 @@ canvas-app/data-fresh/
 .installed-version
 .installed-files
 *.updating
+.install.json

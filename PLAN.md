@@ -29,6 +29,10 @@ Things only you can do. The app works without them, but these steps aren't finis
 - [ ] **A classmate's first start (2.1).** Zip the `EasyCanvas` folder (or push it somewhere they can
   download it) and have a classmate go from download to their own courses without help. Note where they
   get stuck. Ideally one of them uses a Mac (`start.command`), which hasn't been tried yet.
+- [ ] **The Windows installer.** Download the ZIP from GitHub into a new folder, double-click
+  `Install EasyCanvas.bat`, say yes to "start when I log in", then open EasyCanvas from the Start menu. Check:
+  it opens in its own window, it's there after logging out and in, Settings → Quit stops it, and Windows
+  Settings → Apps → EasyCanvas → Uninstall removes it (say no to removing your data). Also good for a classmate.
 - [ ] **Grades check (2.4).** Compare the app's Grades page with Canvas's Grades page for two courses.
 - [ ] **AI ranking with a real key (4.1).** Make a free account at openrouter.ai, create a key, paste it in
   the app's Settings → AI ranking (provider OpenRouter, model `openrouter/free`), press "Save and test",

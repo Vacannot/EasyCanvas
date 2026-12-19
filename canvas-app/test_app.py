@@ -4,6 +4,7 @@
 """
 import json
 import os
+import sys
 import tempfile
 import time
 import threading
@@ -1665,6 +1666,105 @@ QUIZ_QUESTIONS = [
     {"id": 7, "question_type": "essay_question", "question_text": "<p>Explain</p>"},
     {"id": 8, "question_type": "text_only_question", "question_text": "<p>Read this first</p>"},
 ]
+
+
+class SyncAfterUpdateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = Cache(Path(self.tmp.name) / "cache.sqlite3")
+        Syncer(self.cache, lambda: FakeCanvas(canvas_data()), BASE).run()
+
+    def test_recent_sync_is_enough(self):
+        now = self.cache.get_state("last_sync")
+        self.assertFalse(sync.sync_needed_after_update(self.cache, now + 3600), "synced an hour ago")
+        self.assertTrue(sync.sync_needed_after_update(self.cache, now + 25 * 3600), "over a day ago")
+
+    def test_new_version_that_syncs_more(self):
+        now = self.cache.get_state("last_sync")
+        with mock.patch.object(sync, "SYNC_VERSION", sync.SYNC_VERSION + 1):
+            self.assertTrue(sync.sync_needed_after_update(self.cache, now + 60))
+
+    def test_never_synced(self):
+        empty = Cache(Path(self.tmp.name) / "empty.sqlite3")
+        self.assertTrue(sync.sync_needed_after_update(empty))
+
+
+class QuitTests(ServerBase):
+    def test_quit_needs_confirmation(self):
+        stopped = []
+        self.app.on_quit = lambda: stopped.append(True)
+        self.assertEqual(self.post("/api/quit", {})[0], 400)
+        self.assertEqual(stopped, [])
+        self.assertEqual(self.post("/api/quit", {"confirm": True}), (200, {"ok": True}))
+        self.assertEqual(stopped, [True])
+
+
+@unittest.skipUnless(os.name == "nt", "the installer is for Windows")
+class InstallTests(unittest.TestCase):
+    """install.py and uninstall.py on scratch folders: real shortcut files, no registry, no real Start menu."""
+
+    def setUp(self):
+        import install
+        self.install = install
+        self.tmp = Path(tempfile.mkdtemp(prefix="ec-install-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.tmp, ignore_errors=True))
+        self.folders = {n: self.tmp / n for n in ("start_menu", "startup", "desktop")}
+        src = self.tmp / "download"  # like an unpacked ZIP from GitHub
+        for rel, text in (("canvas-app/app.py", "app"), ("canvas-app/launch.py", "x"), ("canvas-app/uninstall.py", "u"),
+                          ("canvas-downloader/canvas_api.py", "api"), ("canvas-app/data/cache.sqlite3", "NOT MINE"),
+                          ("canvas-app/__pycache__/x.pyc", "junk"), ("README.md", "hi")):
+            (src / rel).parent.mkdir(parents=True, exist_ok=True)
+            (src / rel).write_text(text)
+        self.src = src
+
+    def run_install(self, **kw):
+        return self.install.install(source=self.src, target=self.tmp / "Programs" / "EasyCanvas", python=sys.executable,
+                                    folders=self.folders, registry=False, say=lambda *_: None, **kw)
+
+    def test_install_copy_and_shortcuts(self):
+        target = self.tmp / "Programs" / "EasyCanvas"
+        (target / "canvas-app" / "data").mkdir(parents=True)
+        (target / "canvas-app" / "data" / "cache.sqlite3").write_text("my data")
+        rec = self.run_install(desktop=True, at_login=True)
+        self.assertEqual((target / "canvas-app" / "app.py").read_text(), "app")
+        self.assertEqual((target / "canvas-app" / "data" / "cache.sqlite3").read_text(), "my data", "data kept")
+        self.assertFalse((target / "canvas-app" / "__pycache__").exists())
+        names = sorted(Path(l).name for l in rec["shortcuts"])
+        self.assertEqual(names, ["EasyCanvas (background).lnk", "EasyCanvas.lnk", "EasyCanvas.lnk", "Uninstall EasyCanvas.lnk"])
+        for link in rec["shortcuts"]:
+            self.assertTrue(Path(link).exists(), link)
+        self.assertFalse(rec["in_place"])
+
+        import uninstall
+        uninstall.uninstall(root=target, say=lambda *_: None)
+        for link in rec["shortcuts"]:
+            self.assertFalse(Path(link).exists(), link)
+        self.assertEqual((target / "canvas-app" / "data" / "cache.sqlite3").read_text(), "my data", "data kept")
+        self.assertFalse((target / "canvas-app" / "app.py").exists())
+        self.assertFalse((target / "README.md").exists())
+
+    def test_uninstall_everything(self):
+        target = self.tmp / "Programs" / "EasyCanvas"
+        self.run_install(desktop=False)
+        (target / "canvas-app" / "data").mkdir()
+        token = self.tmp / ".canvas_token"
+        token.write_text("t")
+        import uninstall
+        uninstall.uninstall(root=target, remove_data=True, data_paths=(token,), say=lambda *_: None)
+        self.assertFalse(target.exists())
+        self.assertFalse(token.exists())
+
+    def test_git_clone_is_used_in_place_and_never_deleted(self):
+        (self.src / ".git").mkdir()
+        rec = self.install.install(source=self.src, python=sys.executable, folders=self.folders, registry=False,
+                                   say=lambda *_: None, desktop=False)
+        self.assertTrue(rec["in_place"])
+        self.assertEqual(Path(rec["root"]), self.src)
+        import uninstall
+        uninstall.uninstall(root=self.src, say=lambda *_: None)
+        self.assertTrue((self.src / "canvas-app" / "app.py").exists())
+        self.assertFalse(any(self.folders["start_menu"].iterdir()))
 
 
 class SandboxTests(unittest.TestCase):
