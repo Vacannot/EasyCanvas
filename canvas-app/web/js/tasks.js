@@ -189,9 +189,11 @@ function materialPanel(t, ranked) {
   } else if (t.ai_ready && (t.material.main.length || t.material.maybe.length)) {
     aiBar = el("div", { class: "ai-bar" }, action("Rank with AI", () => rankWithAgreement(false)));
   }
+  const anyFile = [...m.main, ...m.maybe, ...(t.material.ai || [])].some((c) => c.type === "file");
   fill(panel,
     el("h2", {}, "Material for this task"),
     aiBar,
+    anyFile ? el("div", { class: "dl-all-bar" }, action("Download all material…", () => downloadAllDialog(t))) : null,
     m.main.length ? el("ul", { class: "items" }, m.main.map((c) => materialRow(c, t.course_id, t.id)))
                   : el("p", { class: "empty" }, ranked ? "The AI didn't find anything that clearly belongs to this task." : "Nothing found that clearly belongs to this task."),
     maybeDrawer(t, [...(t.material.ai || []), ...m.maybe]));
@@ -208,6 +210,94 @@ function maybeDrawer(t, list) {
       "here show up, marked “Suggested by AI”. Check them before you rely on them, and press Remove on a wrong one."),
     list.length ? el("ul", { class: "items" }, list.map((c) => materialRow(c, t.course_id, t.id)))
                 : el("p", { class: "empty" }, "Nothing here for this task."));
+}
+
+// "Download all material…": the task's files with a checkbox each (main list ticked, "Maybe related" not),
+// sizes and a total; then one file per request, with progress and Stop. Locked and up-to-date files are skipped.
+async function downloadAllDialog(t) {
+  const info = await api(`/api/task/files?id=${t.id}`);
+  const dialog = el("dialog", { class: "app-dialog dl-all-dialog", "aria-labelledby": "dl-all-title" });
+  const STATE_TEXT = { locked: "locked in Canvas", have: "already downloaded", updated: "newer version in Canvas (your copy is kept)" };
+  const rows = info.files.map((f) => {
+    const can = f.state === "new" || f.state === "updated";
+    const box = el("input", { type: "checkbox", id: `dl-all-${f.id}`, disabled: !can, checked: can && f.main });
+    const status = el("span", { class: "dl-all-status muted small" }, STATE_TEXT[f.state] || "");
+    const li = el("li", { class: can ? null : "dl-all-skip" },
+      box, el("label", { for: `dl-all-${f.id}` }, f.name),
+      f.size != null ? el("span", { class: "muted small" }, ` · ${fmtSize(f.size)}`) : null,
+      f.ai ? el("span", { class: "muted small" }, " · suggested by AI") : null,
+      status);
+    return { f, box, status, li };
+  });
+  const skipped = rows.filter((r) => r.box.disabled);
+  const nHave = skipped.filter((r) => r.f.state === "have").length, nLocked = skipped.length - nHave;
+  const total = el("p", { class: "dl-all-total" });
+  const msg = el("p", { class: "error", role: "alert" });
+  const go = button("Download", () => run(), "primary");
+  const close = button("Cancel", () => dialog.close());
+  const chosen = () => rows.filter((r) => r.box.checked && !r.box.disabled);
+  const update = () => {
+    const c = chosen();
+    const size = c.reduce((s, r) => s + (r.f.size || 0), 0);
+    const unknown = c.some((r) => r.f.size == null);
+    total.textContent = c.length ? `${c.length} file${c.length > 1 ? "s" : ""}, ${unknown ? "at least " : ""}${fmtSize(size)} in all.`
+                                 : "Nothing ticked.";
+    if (c.length > info.max) total.textContent += ` At most ${info.max} at a time: untick some.`;
+    go.disabled = !c.length || c.length > info.max;
+  };
+  rows.forEach((r) => r.box.addEventListener("change", update));
+  const group = (main) => rows.filter((r) => r.f.main === main).map((r) => r.li);
+  const mainRows = group(true), maybeRows = group(false);
+  let stop = false;
+  const run = async () => {
+    const todo = chosen();
+    rows.forEach((r) => { r.box.disabled = true; });
+    go.remove();
+    msg.textContent = "";
+    close.textContent = "Stop";
+    close.onclick = () => { stop = true; close.disabled = true; close.textContent = "Stopping…"; };
+    let ok = 0, failed = 0;
+    for (const [i, r] of todo.entries()) {
+      if (stop) break;
+      total.textContent = `Downloading ${i + 1} of ${todo.length}: ${r.f.name}`;
+      r.status.textContent = "downloading…";
+      try {
+        const out = await post("/api/task/download", { task_id: t.id, file_ids: [r.f.id], confirm: true });
+        const res = out.results[0];
+        if (res.ok) { ok++; r.status.textContent = "✓ downloaded"; }
+        else if (res.skipped) r.status.textContent = `skipped (${res.skipped})`;
+        else { failed++; r.status.textContent = `not downloaded: ${res.error}`; r.status.classList.add("error"); }
+      } catch (e) {  // the token or the app itself: no point going on
+        failed++;
+        r.status.textContent = "not downloaded";
+        msg.textContent = e.message;
+        break;
+      }
+    }
+    total.textContent = `${stop ? "Stopped. " : "Done. "}${ok} downloaded${failed ? `, ${failed} not downloaded` : ""}.`;
+    close.disabled = false;
+    close.textContent = "Close";
+    close.onclick = () => dialog.close();
+    close.focus();
+    dialog.addEventListener("close", () => { if (ok && location.hash === `#/task/${t.id}`) renderTask(t.id); });
+  };
+  fill(dialog,
+    el("h2", { id: "dl-all-title" }, "Download this task's material?"),
+    el("p", { class: "muted" }, "The ticked files are saved on this computer, so you can open them without internet. ",
+      "Files from “Maybe related” aren't ticked: tick the ones you want."),
+    rows.length ? null : el("p", { class: "empty" }, "This task's material has no files."),
+    mainRows.length ? [el("h3", {}, "Material for this task"), el("ul", { class: "dl-all-list" }, mainRows)] : null,
+    maybeRows.length ? [el("h3", {}, "Maybe related"), el("ul", { class: "dl-all-list" }, maybeRows)] : null,
+    skipped.length ? el("p", { class: "muted small" }, `Skipped: ${[nHave ? `${nHave} already downloaded` : "",
+      nLocked ? `${nLocked} locked` : ""].filter(Boolean).join(", ")}.`) : null,
+    total, msg,
+    el("div", { class: "toolbar" }, go, close));
+  update();
+  dialog.addEventListener("cancel", (e) => { if (close.textContent !== "Cancel" && close.textContent !== "Close") e.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
+  (go.disabled ? close : go).focus();
 }
 
 async function renderTask(id) {
