@@ -27,6 +27,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import ai
+import ai_files
 import content
 import office
 import relevance
@@ -494,6 +495,7 @@ class App:
         for c in out["material"]["main"] + out["material"]["maybe"]:
             if c["type"] == "file":
                 c["downloaded"] = c["id"] in downloads
+        ai_files.add_to_material(self.cache, task, out["material"], downloads)  # only for opted-in courses
         return HTTPStatus.OK, out
 
     def api_file(self, query, body=None):
@@ -571,6 +573,8 @@ class App:
             "/api/rank": api_rank, "/api/quiz/start": api_quiz_start, "/api/quiz/answer": api_quiz_answer,
             "/api/quiz/turn-in": api_quiz_turn_in, "/api/update/check": api_update_check,
             "/api/update/install": api_update_install}
+    GET.update(ai_files.GET)    # the per-course AI work (ai_files.py)
+    POST.update(ai_files.POST)
 
 
 def already_running(port):

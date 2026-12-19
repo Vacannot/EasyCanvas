@@ -1416,6 +1416,150 @@ class AITests(ServerBase):
         self.assertNotIn("settings.canvas", source)
 
 
+class AICourseTests(ServerBase):
+    """The AI works only on courses the user points it at (ai_files.py)."""
+    KEY = AITests.KEY
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.ai = FakeAI()
+        # a second course with a task and a file, which the AI must never see unless it's opted in
+        with cls.cache.connect() as db:
+            db.execute("INSERT INTO tasks (id, course_id, name, kind, status) VALUES (2101, 2, 'Secret physics lab', "
+                       "'assignment', 'todo')")
+            db.execute("INSERT INTO files (id, course_id, name) VALUES (8101, 2, 'Secret physics notes.pdf')")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ai.close()
+        super().tearDownClass()
+
+    def setUp(self):
+        AITests.setUp(self)
+        with self.cache.connect() as db:
+            db.execute("DELETE FROM ai_links")
+            db.execute("DELETE FROM ai_answers")
+
+    def tearDown(self):
+        AITests.tearDown(self)
+
+    def setup_fake(self):
+        return AITests.setup_fake(self)
+
+    def status(self, course_id):
+        return json.loads(self.request(f"/api/ai/course?id={course_id}")[2])
+
+    def preview(self, course_id, more=False):
+        status, _, raw = self.request(f"/api/ai/course/preview?id={course_id}&more={1 if more else 0}")
+        return status, json.loads(raw)
+
+    def sent(self):
+        return " ".join(json.dumps(r[3]) for r in self.ai.requests if r[0] == "POST")
+
+    def test_button_only_with_a_provider(self):
+        self.assertEqual(self.status(1), {"ready": False, "provider": "off", "opted_in": False, "last_run": None, "links": 0})
+        self.assertEqual(self.post("/api/ai/course", {"course_id": 1, "on": True})[0], 409, "no provider: can't turn it on")
+        self.setup_fake()
+        self.assertEqual((self.status(1)["ready"], self.status(1)["opted_in"]), (True, False), "off until the user says")
+        status, out = self.post("/api/ai/course", {"course_id": 1, "on": True})
+        self.assertEqual((status, out["opted_in"]), (200, True))
+        self.setup_fake()  # saving the AI settings again keeps the course list
+        self.assertTrue(self.status(1)["opted_in"])
+        self.assertFalse(self.status(2)["opted_in"], "only the course it was turned on for")
+        self.assertEqual(self.post("/api/ai/course", {"course_id": 99, "on": True})[0], 404)
+        self.assertEqual(self.ai.requests, [], "turning it on sends nothing")
+
+    def test_only_opted_in_courses_reach_the_ai(self):
+        self.setup_fake()
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        self.ai.reply = '{"links": []}'
+        # course 2 was never opted in: refused before anything is built or sent, even with agree
+        for body in ({"course_id": 2}, {"course_id": 2, "agree": True}, {"course_id": 2, "agree": True, "more": True}):
+            status, out = self.post("/api/ai/course/run", body)
+            self.assertEqual(status, 409)
+            self.assertIn("isn't set to work on this course", out["error"])
+        self.assertEqual(self.preview(2)[0], 409)
+        self.assertEqual(self.ai.requests, [])
+        # course 1: asks first, and the preview shows exactly what will be sent (names only by default)
+        status, out = self.post("/api/ai/course/run", {"course_id": 1})
+        self.assertEqual((status, out.get("needs_agreement")), (409, True))
+        self.assertIn("stays on this computer", out["note"])
+        self.assertEqual(self.ai.requests, [])
+        status, p = self.preview(1)
+        self.assertEqual(status, 200)
+        self.assertFalse(p["agreed"])
+        self.assertIn("Lecture 1.pdf", p["prompts"][0])
+        self.assertNotIn("description:", p["prompts"][0], "descriptions only if the user agrees to more")
+        self.assertIn("description:", self.preview(1, more=True)[1]["prompts"][0])
+        status, out = self.post("/api/ai/course/run", {"course_id": 1, "agree": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual(len(self.ai.requests), 1)
+        body = self.ai.requests[0][3]
+        self.assertEqual(body["messages"][1]["content"], p["prompts"][0], "sent exactly what the preview showed")
+        self.assertNotIn("Secret physics", self.sent(), "nothing from a course that isn't opted in")
+        self.assertNotIn("Practice on vectors", self.sent())
+        self.assertTrue(self.preview(1)[1]["agreed"])
+        # agreeing to names doesn't cover descriptions
+        self.assertTrue(self.post("/api/ai/course/run", {"course_id": 1, "more": True})[1].get("needs_agreement"))
+        # Stop: no more runs for the course
+        self.post("/api/ai/course", {"course_id": 1, "on": False})
+        self.assertEqual(self.post("/api/ai/course/run", {"course_id": 1, "agree": True})[0], 409)
+        self.assertEqual(len(self.ai.requests), 1)
+
+    def test_links_on_task_pages(self):
+        import re as re_module
+        self.setup_fake()
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        prompt = self.preview(1)[1]["prompts"][0]
+        tasks = dict(re_module.findall(r"^(t\d+) \| \w+ \| ([^|\n]+?)(?: \||$)", prompt, re_module.M))
+        files = dict(re_module.findall(r"^(f\d+) \| ([^|\n]+?)(?: \||$)", prompt, re_module.M))
+        tid = next(iter(tasks))
+        task = next(t for t in self.cache.tasks(1) if t["name"] == tasks[tid])
+        page = json.loads(self.request(f"/api/task?id={task['id']}")[2])
+        listed = {c["id"] for c in page["material"]["main"] + page["material"]["maybe"] if c["type"] == "file"}
+        self.assertEqual(page["material"]["ai"], [], "nothing before a run")
+        names = {f["id"]: f["name"] for f in self.cache.course_graph(1)["files"]}
+        fid, file_id = next((k, i) for k, n in files.items() for i, m in names.items() if m == n and i not in listed)
+        other = next(k for k in files if k != fid)
+        self.ai.reply = json.dumps({"links": [
+            {"task": tid, "file": fid, "score": 9, "reason": "The instructions, filed under the wrong week."},
+            {"task": tid, "file": other, "score": 4, "reason": "unsure"},      # too unsure: not kept
+            {"task": "t99", "file": fid, "score": 10, "reason": "made up"},    # unknown ids: ignored
+            {"task": tid, "file": "f999", "score": 10, "reason": "made up"}]})
+        status, out = self.post("/api/ai/course/run", {"course_id": 1, "agree": True})
+        self.assertEqual((status, out["links"], out["run"]["links"]), (200, 1, 1), out)
+        page = json.loads(self.request(f"/api/task?id={task['id']}")[2])
+        self.assertEqual([(c["id"], c["ai_link"]) for c in page["material"]["ai"]],
+                         [(file_id, "The instructions, filed under the wrong week.")])
+        # kept across syncs and restarts: it's in the cache, outside the per-course sync tables
+        self.assertEqual(len(self.cache.ai_links(1)), 1)
+        # a wrong link is removed, and stays removed when the AI is asked again
+        self.assertEqual(self.post("/api/ai/link/remove", {"task_id": task["id"], "file_id": file_id})[0], 200)
+        self.assertEqual(json.loads(self.request(f"/api/task?id={task['id']}")[2])["material"]["ai"], [])
+        status, out = self.post("/api/ai/course/run", {"course_id": 1, "fresh": True})
+        self.assertEqual((status, out["links"], len(self.ai.requests)), (200, 0, 2))
+        # Stop hides the course's links
+        with self.cache.connect() as db:
+            db.execute("UPDATE ai_links SET removed = 0")
+        self.assertEqual(len(json.loads(self.request(f"/api/task?id={task['id']}")[2])["material"]["ai"]), 1)
+        self.post("/api/ai/course", {"course_id": 1, "on": False})
+        self.assertEqual(json.loads(self.request(f"/api/task?id={task['id']}")[2])["material"]["ai"], [])
+        self.assertEqual(self.status(1)["links"], 0)
+
+    def test_big_course_in_parts(self):
+        import ai_files
+        graph = {"modules": [], "items": [], "files": [{"id": i, "name": f"file {i:04d}.pdf", "folder": ""} for i in range(450)]}
+        prompts = ai_files.build_prompts("C", graph, [{"id": 1, "name": "Lab 1", "kind": "assignment"}])
+        self.assertEqual(len(prompts), 3, "at most MAX_FILES files per question")
+        self.assertTrue(all("Lab 1" in p for p, _, _ in prompts), "every part has all the tasks")
+        self.assertEqual(sum(len(f) for _, _, f in prompts), 450)
+        self.assertEqual(ai_files.build_prompts("C", graph, []), [], "no tasks: nothing to ask")
+        source = Path(ai_files.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("read_token", source)
+        self.assertNotIn("settings.canvas", source)
+
+
 GOOD_TOKEN = "1234~" + "a" * 60
 
 

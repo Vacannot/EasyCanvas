@@ -115,7 +115,7 @@ Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas 
 
 ## Status
 
-_Last updated: 2026-12-18_
+_Last updated: 2026-12-19_
 
 **Done**
 - GOAL.md written with the user. PLAN.md (tiers 1–5) written.
@@ -206,6 +206,18 @@ _Last updated: 2026-12-18_
   browser refuses, so that path showed "no screenshot"), description required, opens
   `github.com/<repo>/issues/new?title=…&body=…` and copies the screenshot to the clipboard for Ctrl+V (the user
   chose a prefilled page over tokens or a relay). The repo comes from `CANVAS_APP_REPO` (default Vacannot/EasyCanvas).
+- **AI on one course (2026-12-19, merged into main):** `ai_files.py`. With a provider set up, a course page
+  has "Let AI work on this course" / "Stop" (opt-in list `courses` in `data/ai.json`; `ai.load_config` keeps that key).
+  "Find where files belong" (on request only) sends the course's task names (kind, due date, module) and file names
+  (module, folder) to the AI, in parts of up to 200 files / 12,000 characters; task descriptions (first 300 characters)
+  only if the user ticks that in the preview dialog. Before the first run per course (and per names/descriptions
+  choice and provider) the page shows the exact text (`/api/ai/course/preview`) and the user agrees (`course_agreed`).
+  Links scoring ≥ 6 go in the cache table `ai_links` (kept across syncs); the task page shows them under "Material
+  for this task" ("Suggested by AI: reason", on a rules' entry or in "Found by AI elsewhere in the course") with
+  Remove (`removed = 1`, stays out on later runs). Links show only while the course is opted in. Every run checks the
+  opt-in in `Placer.run`; a test makes sure a not-opted-in course never reaches the fake AI. Routes are registered from
+  `ai_files.GET/POST` into `App`. 85 tests pass on 3.12 and 3.9. Tried in the browser on a copy of the real cache
+  (button, preview, a stored link, Remove); not yet run against a real AI.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

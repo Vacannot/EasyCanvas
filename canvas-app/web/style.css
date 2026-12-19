@@ -179,6 +179,11 @@ body.setup-mode .search { visibility: hidden; }
 /* ---------- AI ranking ---------- */
 .ai-bar { margin: -.2rem 0 .6rem; font-size: .88rem; display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: center; }
 aside.material .ai-why { color: var(--text); opacity: .85; }
+aside.material .ai-found h3 { font-size: .9rem; margin: .9rem 0 .3rem; }
+.ai-course { margin: -.3rem 0 .8rem; font-size: .88rem; }
+dialog.ai-preview { max-width: min(48rem, 94vw); border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--text); }
+dialog.ai-preview::backdrop { background: #0006; }
+.ai-preview-text { max-height: 50vh; overflow: auto; white-space: pre-wrap; font-size: .8rem; padding: .6rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 button.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; font: inherit; }
 button.link:hover { text-decoration: underline; }
 .ai-settings label { display: flex; gap: .8rem; align-items: center; margin: .5rem 0; }
