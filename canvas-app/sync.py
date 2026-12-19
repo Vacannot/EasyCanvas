@@ -409,6 +409,7 @@ class Syncer:
         self._local = threading.local()
         self._lock = threading.Lock()
         self._my_groups = []
+        self.after_sync = None  # (started_at) -> None, called when a sync has finished
         self.reset()
 
     def reset(self):
@@ -459,6 +460,11 @@ class Syncer:
             finished_at = time.time()
             self.cache.set_state("last_sync", finished_at)
             self._set(finished_at=finished_at)
+            if self.after_sync:  # e.g. a notification about what's new (changes.after_sync)
+                try:
+                    self.after_sync(self._status["started_at"])
+                except Exception:
+                    log.exception("after sync")
         except SignInError:
             self._set(error="Canvas no longer accepts your token: it has probably expired. Make a new one and "
                             "paste it on the setup screen.", needs_token="expired")

@@ -9,6 +9,7 @@ const state = {
   courses: [], tasks: [], announcements: [], updated: [], hidden: { tasks: [], courses: [] },
   material: {}, showDone: false, showHidden: false, onlyDownloaded: false, wasSyncing: false,
   status: null, // the last /api/status answer
+  changes: [], notifyChanges: false, // what's new since you last looked (changes.js)
 };
 
 const TABS = [["tasks", "Tasks"], ["modules", "Modules"], ["pages", "Pages"], ["files", "Files"],

@@ -84,6 +84,7 @@ function renderUpcoming() {
     .sort((a, b) => (b.due_at || "").localeCompare(a.due_at || "")) : [];
   const anns = state.announcements.filter((a) => !hiddenCourse(a.course_id));
   const sections = [
+    whatsNewSection(),  // changes.js
     updatedSection(),
     group("Overdue or missing", overdue, true),
     group("Next 7 days", thisWeek, true),
