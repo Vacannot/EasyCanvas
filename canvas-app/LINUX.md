@@ -28,15 +28,23 @@ the `python3.10` package from the "deadsnakes" PPA, then start the app with `pyt
 
 ## 2. Get the app
 
-Put the whole `EasyCanvas` folder somewhere in your home folder, for example `~/EasyCanvas`. If it came as
-a zip file, unzip it first:
+Download it into your home folder with Git:
 
 ```bash
 cd ~
-unzip EasyCanvas.zip
+git clone https://github.com/Vacannot/EasyCanvas.git
 ```
 
-Keep the folders inside together: `canvas-app` uses the `canvas-downloader` folder next to it.
+Or without Git: download https://github.com/Vacannot/EasyCanvas/archive/refs/heads/main.zip, then
+
+```bash
+cd ~
+unzip ~/Downloads/EasyCanvas-main.zip
+mv EasyCanvas-main EasyCanvas
+```
+
+Either way you end up with `~/EasyCanvas`. Keep the folders inside together: `canvas-app` uses the
+`canvas-downloader` folder next to it.
 
 ## 3. Start it
 

@@ -48,8 +48,9 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
 You need **Python 3.9 or newer** (free, from https://www.python.org/downloads/; on Windows tick
 **Add python.exe to PATH** while installing). Nothing else to install.
 
-1. Get the whole `EasyCanvas` folder onto your computer and unzip it if it came as a zip. Keep its folders
-   together: the app uses `canvas-downloader` next to it.
+1. Get the whole `EasyCanvas` folder from https://github.com/Vacannot/EasyCanvas: press **Code → Download
+   ZIP** there (or [download it directly](https://github.com/Vacannot/EasyCanvas/archive/refs/heads/main.zip))
+   and unzip it. Keep its folders together: the app uses `canvas-downloader` next to it.
 2. Open `canvas-app` and double-click **`start.bat`** (Windows) or **`start.command`** (Mac; the first time,
    right-click it and choose Open, because it's downloaded from the internet). On **Linux**, run
    `bash start.command` in a terminal: see [LINUX.md](LINUX.md) for a step-by-step guide. A window opens:
