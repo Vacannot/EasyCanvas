@@ -2092,6 +2092,62 @@ class DeleteDownloadsTests(ServerBase):
         self.assertEqual(json.loads(self.request("/api/downloads")[2])["files"], [])
 
 
+class TaskDownloadAllTests(ServerBase):
+    """"Download all material…" on a task page: only that task's files, after a confirmation."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.fake.data["courses/1/files/703"]["url"] = "https://canvas.example/files/703/download?verifier=E"
+        cls.fake.data["downloads"]["https://canvas.example/files/703/download?verifier=E"] = b"%PDF-ex"
+
+    def offered(self, task_id=11):
+        status, _, raw = self.request(f"/api/task/files?id={task_id}")
+        self.assertEqual(status, 200)
+        return {f["id"]: f for f in json.loads(raw)["files"]}
+
+    def test_download_all(self):
+        files = self.offered()
+        self.assertEqual([(i, f["main"], f["state"]) for i, f in files.items()],
+                         [(701, True, "new"), (702, True, "new"), (703, True, "new"), (704, False, "locked")],
+                         "the main list first, then Maybe related; pages aren't offered")
+        self.assertEqual(files[702]["size"], 2000)
+        status, out = self.post("/api/task/download", {"task_id": 11, "file_ids": [701, 702, 703, 704], "confirm": True})
+        self.assertEqual(status, 200)
+        res = {r["file_id"]: r for r in out["results"]}
+        self.assertTrue(res[701]["ok"])
+        self.assertFalse(res[702]["ok"])
+        self.assertIn("locked", res[702]["error"], "Canvas refuses this one: said in plain words")
+        self.assertTrue(res[703]["ok"], "a failing file doesn't stop the rest")
+        self.assertEqual(res[704]["skipped"], "locked")
+        self.assertEqual(out["downloaded"], 2)
+        self.assertEqual(self.files.local_path(703).read_bytes(), b"%PDF-ex")
+        self.assertEqual(self.offered()[701]["state"], "have")
+        task = json.loads(self.request("/api/task?id=11")[2])
+        self.assertTrue(next(c for c in task["material"]["main"] if c.get("id") == 701)["downloaded"])
+        before = self.fake.calls.count("download https://canvas.example/files/701/download?verifier=V1")
+        status, out = self.post("/api/task/download", {"task_id": 11, "file_ids": [701], "confirm": True})
+        self.assertEqual(out["results"][0]["skipped"], "already downloaded")
+        self.assertEqual(self.fake.calls.count("download https://canvas.example/files/701/download?verifier=V1"), before)
+
+    def test_refuses_what_isnt_this_tasks(self):
+        calls = len(self.fake.calls)
+        ok = {"task_id": 11, "file_ids": [701], "confirm": True}
+        self.assertEqual(self.post("/api/task/download", dict(ok, confirm=None))[0], 400, "the page must confirm")
+        self.assertEqual(self.post("/api/task/download", dict(ok, file_ids="701"))[0], 400)
+        self.assertEqual(self.post("/api/task/download", dict(ok, file_ids=[]))[0], 400)
+        self.assertEqual(self.post("/api/task/download", dict(ok, file_ids=[701] * 41))[0], 400, "capped")
+        self.assertEqual(self.post("/api/task/download", dict(ok, task_id=999))[0], 404)
+        status, out = self.post("/api/task/download", dict(ok, file_ids=[701, 705]))
+        self.assertEqual(status, 400, "705 is in the course but not in this task's material")
+        self.assertIn("nothing was downloaded", out["error"])
+        self.assertEqual(self.post("/api/task/download", dict(ok, task_id=12))[0], 400, "701 isn't task 12's")
+        self.assertEqual(self.fake.calls[calls:], [], "nothing asked of Canvas")
+        self.assertEqual(self.request("/api/task/download", "POST", {"Content-Type": "application/json"},
+                                      json.dumps(ok).encode())[0], 403, "needs the app's header")
+        self.assertEqual(self.request("/api/task/files?id=999")[0], 404)
+
+
 @unittest.skipUnless(os.name == "nt", "the installer is for Windows")
 class InstallTests(unittest.TestCase):
     """install.py and uninstall.py on scratch folders: real shortcut files, no registry, no real Start menu."""

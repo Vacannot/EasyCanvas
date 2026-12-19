@@ -513,14 +513,19 @@ class App:
                        for cid, v in assessment.items()},
             "canvas_url": f"{task['html_url']}/submissions/{sub['user_id']}" if task["html_url"] and sub.get("user_id") else None,
         }
-        out["material"] = relevance.suggest(task, self.cache.course_graph(task["course_id"]))
+        out["material"] = self._task_material(task)
         out["ai_ready"] = ai.public_settings()["ready"]
+        return HTTPStatus.OK, out
+
+    def _task_material(self, task, graph=None):
+        """A task's "Material for this task" lists, as the task page shows them."""
+        material = relevance.suggest(task, graph or self.cache.course_graph(task["course_id"]))
         downloads = self.cache.downloads()
-        for c in out["material"]["main"] + out["material"]["maybe"]:
+        for c in material["main"] + material["maybe"]:
             if c["type"] == "file":
                 c["downloaded"] = c["id"] in downloads
-        ai_files.add_to_material(self.cache, task, out["material"], downloads)  # only for opted-in courses
-        return HTTPStatus.OK, out
+        ai_files.add_to_material(self.cache, task, material, downloads)  # only for opted-in courses
+        return material
 
     def api_file(self, query, body=None):
         f = self.cache.file(_int(query, "id") or -1)
@@ -647,6 +652,98 @@ class App:
             "/api/update/install": api_update_install, "/api/quit": api_quit}
     GET.update(ai_files.GET)    # the per-course AI work (ai_files.py)
     POST.update(ai_files.POST)
+
+    # ---------- "Download all material…" on a task page ----------
+    # The one bulk download the user allows (2026-12-19): files listed for ONE task, picked by the user in a
+    # confirmation that shows the list and the total size. Never a whole course, never on its own.
+    TASK_DOWNLOAD_MAX = 40
+
+    def _task_files(self, task):
+        """The files a task's material lists show, {file_id: entry}, the main list first. Entry: id, name, size,
+        main (in the main list, else "Maybe related"), state: "new", "updated" (newer in Canvas), "have"
+        (downloaded, up to date) or "locked"."""
+        graph = self.cache.course_graph(task["course_id"])
+        material = self._task_material(task, graph)
+        sizes = {f["id"]: f["size"] for f in graph["files"]}
+        out = {}
+        for group, main in ((material["main"], True), (material["maybe"] + material.get("ai", []), False)):
+            for c in group:
+                if c["type"] != "file" or c["id"] in out:
+                    continue
+                f = self.cache.file(c["id"]) or {}
+                dl = f.get("download")
+                try:
+                    present = bool(dl and self.files and self.files.local_path(c["id"]))
+                except FileError:
+                    present = False
+                if c.get("locked") or f.get("locked"):
+                    state = "locked"
+                elif present and f.get("updated"):
+                    state = "updated"
+                elif present:
+                    state = "have"
+                else:
+                    state = "new"
+                out[c["id"]] = {"id": c["id"], "name": c["name"], "size": sizes.get(c["id"]), "main": main,
+                                "state": state, "ai": bool(c.get("ai_link"))}
+        return out
+
+    def api_task_files(self, query, body=None):
+        """What "Download all material…" offers for a task (GET ?id=)."""
+        task = self.cache.task(_int(query, "id") or -1)
+        if not task:
+            return HTTPStatus.NOT_FOUND, {"error": "This task isn't in the app. Sync, then try again."}
+        return HTTPStatus.OK, {"task_id": task["id"], "max": self.TASK_DOWNLOAD_MAX,
+                               "files": list(self._task_files(task).values())}
+
+    def api_task_download(self, query, body=None):
+        """Download files from one task's material: {task_id, file_ids, confirm: true}. Every id must be listed
+        for that task, or nothing is fetched. One file after the other (Files.download takes one at a time);
+        the page sends one id per request, which gives it progress and a Stop button. A file that fails doesn't
+        stop the rest."""
+        body = body or {}
+        task_id, ids = body.get("task_id"), body.get("file_ids")
+        if not isinstance(task_id, int) or not isinstance(ids, list) or not ids \
+                or not all(isinstance(i, int) and not isinstance(i, bool) for i in ids) or not self.files:
+            return HTTPStatus.BAD_REQUEST, {"error": "need task_id and file_ids (a list of numbers)"}
+        if body.get("confirm") is not True:
+            return HTTPStatus.BAD_REQUEST, {"error": "need confirm: true"}
+        if len(ids) > self.TASK_DOWNLOAD_MAX:
+            return HTTPStatus.BAD_REQUEST, {"error": f"At most {self.TASK_DOWNLOAD_MAX} files at a time."}
+        task = self.cache.task(task_id)
+        if not task:
+            return HTTPStatus.NOT_FOUND, {"error": "This task isn't in the app. Sync, then try again."}
+        listed = self._task_files(task)
+        stray = [i for i in ids if i not in listed]
+        if stray:
+            return HTTPStatus.BAD_REQUEST, {"error": "Some of these files aren't in this task's material, so nothing "
+                                                     "was downloaded."}
+        results = []
+        for file_id in dict.fromkeys(ids):  # each once, in the page's order
+            entry = listed[file_id]
+            res = {"file_id": file_id, "name": entry["name"], "ok": False, "skipped": None, "error": None}
+            if entry["state"] == "locked":
+                res["skipped"] = "locked"
+            elif entry["state"] == "have":
+                res["skipped"] = "already downloaded"
+            else:
+                try:
+                    self.files.download(file_id)
+                    res["ok"] = True
+                except FileError as e:
+                    res["error"] = str(e)
+                except settings.SignInError:
+                    return HTTPStatus.UNAUTHORIZED, {"error": "Canvas did not accept your token: make a new one and "
+                                                              "save it.", "results": results}
+                except settings.CanvasError as e:
+                    res["error"] = f"Canvas returned an error: {e}"
+                except OSError as e:
+                    res["error"] = f"Couldn't save the file: {e.strerror or e}"
+            results.append(res)
+        return HTTPStatus.OK, {"results": results, "downloaded": sum(r["ok"] for r in results)}
+
+    GET["/api/task/files"] = api_task_files
+    POST["/api/task/download"] = api_task_download
 
 
 def already_running(port):

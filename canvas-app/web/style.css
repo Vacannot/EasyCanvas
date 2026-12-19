@@ -320,3 +320,16 @@ dialog.app-dialog::backdrop { background: rgb(0 0 0 / .45); }
 dialog.app-dialog h2 { margin: 0 0 .6rem; font-size: 1.1rem; line-height: 1.35; white-space: pre-line; }
 dialog.app-dialog p { margin: .5rem 0; white-space: pre-line; }
 dialog.app-dialog .toolbar { justify-content: flex-end; margin-top: 1rem; }
+
+/* download all for a task */
+.material .dl-all-bar { margin: .2rem 0 .6rem; }
+dialog.dl-all-dialog { width: min(40rem, calc(100vw - 2rem)); overflow: auto; }
+dialog.dl-all-dialog h3 { margin: .9rem 0 .3rem; font-size: .95rem; }
+dialog.dl-all-dialog p { white-space: normal; }
+.dl-all-list { list-style: none; margin: 0; padding: 0; }
+.dl-all-list li { padding: .25rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.dl-all-list li:last-child { border-bottom: none; }
+.dl-all-list li input { margin: 0 .45rem 0 0; vertical-align: middle; }
+.dl-all-list li.dl-all-skip label { color: var(--muted); }
+.dl-all-list .dl-all-status:not(:empty)::before { content: " · "; white-space: pre; }
+.dl-all-total { font-weight: 600; }
