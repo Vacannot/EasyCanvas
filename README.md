@@ -52,7 +52,7 @@ side by side.
   app. Your data, token and downloads are kept. A git clone is updated with a git pull, and only when it
   has no changes of its own.
 - The **Bug** button opens a new GitHub issue with your description, the page address and the app version,
-  and copies a screenshot for you to paste. Issues are public, so leave the screenshot out if it shows
+  and copies a screenshot (plus any pictures you add, joined into one) for you to paste. Issues are public, so leave the screenshot out if it shows
   grades or names. You need a free GitHub account to send it.
 
 ## For developers

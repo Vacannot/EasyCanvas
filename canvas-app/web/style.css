@@ -303,3 +303,7 @@ details.locked-files[open] > summary { margin-bottom: .4rem; }
 /* the AI working on a course: a progress bar while it runs */
 .ai-progress { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
 .ai-progress progress { width: min(18rem, 100%); height: .6rem; accent-color: var(--accent); }
+.bug-pictures { list-style: none; padding: 0; margin: .3rem 0; display: grid; gap: .4rem; }
+.bug-pictures li { display: flex; align-items: center; gap: .6rem; }
+.bug-pictures img { width: 5rem; height: 3.5rem; object-fit: cover; border: 1px solid var(--line); border-radius: 4px; }
+.bug-extra .error:empty { display: none; }
