@@ -450,7 +450,7 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
 | 5 | Which AI provider do you want working first? | 4.1 | **Decided 2026-12-18: an OpenRouter free model** (done) |
 | 6 | Should Upcoming include exams and other calendar events? GOAL.md leaves out the calendar *view*, but exam dates matter. | after tier 1 | Ask |
 | 7 | Phone app: (1) installable web app served by your PC over Tailscale with pairing, (2) stand-alone store app (Capacitor, sync rewritten in JS), or (3) shared server (ruled out: tokens on a server)? | later: **on hold by the user, 2026-12-19** | (1), then (2) if classmates without a PC want it |
-| 8 | Let the AI read file contents (GitHub issue #1)? Only downloaded files; PDF text needs a package; breaks the "files are never sent" promise without a new opt-in | when issue #1 comes back | No for now; folder rule added instead |
+| 8 | Let the AI read file contents (GitHub issue #1)? Only downloaded files; PDF text needs a package; breaks the "files are never sent" promise without a new opt-in | **Decided 2026-12-19: yes**, downloaded files only, with its own opt-in per course; PDF text with a built-in reader (no package) | — |
 
 ## How we'll know the goal is met
 

@@ -240,8 +240,16 @@ _Last updated: 2026-12-19_
   Canvas folder as a file scoring ≥ MAIN 15 points (≤ 8 files) or 10 (≤ 20); the top level and bigger folders give
   nothing (25 of 217 real tasks gain suggestions, nearly all in "maybe"). This also puts them among "Rank with AI"'s
   candidates, which only ever sees what the rules found. AI candidate lines now include `folder:`. `ai_files.MIN_SCORE`
-  5 (the AI's "maybe" is kept; it shows in the Maybe related drawer). Not done: reading file contents (needs a
-  decision: PDF text needs a package, and the AI privacy note promises files are never sent).
+  5 (the AI's "maybe" is kept; it shows in the Maybe related drawer).
+- **AI reads downloaded files (2026-12-19, asked by the user, with its own opt-in):** per course, after "Let AI work
+  on this course", "Let it read files you've downloaded…" (confirm dialog; `POST /api/ai/course/read-files` needs
+  confirm: true; `read_files` in `data/ai.json`; Stop clears it). Then `ai_files.file_texts` adds `text:` (600 chars)
+  to downloaded files' lines in "Find where files belong" (the agreement key gets `|files`, so the preview is shown
+  again), and `app._ai_candidates` gives downloaded candidates an 800-char excerpt in "Rank with AI". Only files
+  already downloaded; nothing is fetched. `pdftext.py` is a standard-library PDF reader (the user chose this over a
+  package): ToUnicode tables, Flate, object streams, form XObjects; text from 100 of 120 PDFs on this machine (the
+  rest scans/drawings, 1 password-protected, 4 over 40 MB). `filetext.py`: PDF, Office (via office.py), text/code,
+  zip listings, remembered per file version.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

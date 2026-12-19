@@ -67,6 +67,7 @@ MODEL_NAME = re.compile(r"^[\w.:/@-]{1,120}$")
 MAX_CANDIDATES = 40
 MAX_DESCRIPTION = 2500  # characters of the task's description sent along
 MAX_EXCERPT = 160       # characters of a page's text per candidate
+MAX_FILE_EXCERPT = 800  # characters of a downloaded file's text, in courses where the user lets the AI read files
 ANSWER_TTL = 30 * 86400
 
 
@@ -88,8 +89,9 @@ def privacy_note(provider, base_url):
     else:
         where = f"is sent to {host}"
     return (f"Ranking a task {where}: the task's name and description, and the names of the candidate files "
-            "and pages with their module names and a line of each page's text. Your Canvas token, your "
-            "grades and your files themselves are never sent.")
+            "and pages with their module names and a line of each page's text. Your Canvas token and grades "
+            "are never sent, and the text of your files only for courses where you turned on “Let the AI read "
+            "files you've downloaded”.")
 
 
 # ---------- saved settings and keys ----------

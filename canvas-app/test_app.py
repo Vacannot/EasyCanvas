@@ -737,6 +737,73 @@ class RelevanceTests(unittest.TestCase):
                                                               "reasons": [], "score": 15}])
         self.assertIn("folder: 02 Lab", prompt)
 
+def make_pdf(content, compress=False, cmap=None, font_type="Type1"):
+    """A small real PDF with one page whose content stream is `content` (bytes). cmap: a ToUnicode table."""
+    import zlib
+    def stream(data):
+        if compress:
+            data = zlib.compress(data)
+            return b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(data) + data + b"\nendstream"
+        return b"<< /Length %d >>\nstream\n" % len(data) + data + b"\nendstream"
+    font = b"<< /Type /Font /Subtype /" + font_type.encode() + b" /BaseFont /Helvetica"
+    font += (b" /ToUnicode 6 0 R >>" if cmap else b" /Encoding /WinAnsiEncoding >>")
+    objs = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 5 0 R >> >> "
+            b"/Contents 4 0 R >>", stream(content), font]
+    if cmap:
+        objs.append(stream(cmap))
+    out = b"%PDF-1.4\n"
+    for n, body in enumerate(objs, 1):
+        out += b"%d 0 obj\n" % n + body + b"\nendobj\n"
+    return out + b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+
+
+class PdfTextTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def write(self, data, name="x.pdf"):
+        path = Path(self.tmp.name) / name
+        path.write_bytes(data)
+        return path
+
+    def test_plain_text(self):
+        import pdftext
+        pdf = make_pdf(rb"BT /F1 12 Tf 72 700 Td (Lab 2: Receptsok) Tj 0 -14 Td [(Use the files in) -250 "
+                       rb"(ReportsTemplates.zip)] TJ T* (Due \(soon\)) Tj ET")
+        self.assertEqual(pdftext.text(self.write(pdf)),
+                         "Lab 2: Receptsok\nUse the files in ReportsTemplates.zip\nDue (soon)")
+
+    def test_compressed_with_font_table(self):
+        """Word and LaTeX: compressed streams, two-byte codes and a ToUnicode table (here for å, ä, ö)."""
+        import pdftext
+        cmap = (b"/CIDInit /ProcSet findresource begin 1 begincodespacerange <0000> <FFFF> endcodespacerange "
+                b"3 beginbfchar <0001> <00E5> <0002> <00E4> <0003> <00F6> endbfchar "
+                b"1 beginbfrange <0010> <0012> <0041> endbfrange endcmap")
+        pdf = make_pdf(b"BT /F1 1 Tf 12 0 0 12 72 700 Tm <0010001100120001> Tj 12 0 0 12 72 686 Tm <00020003> Tj ET",
+                       compress=True, cmap=cmap, font_type="Type0")
+        self.assertEqual(pdftext.text(self.write(pdf)), "ABCå\näö")
+
+    def test_not_a_pdf_and_scans(self):
+        import pdftext, filetext
+        with self.assertRaises(pdftext.PDFError):
+            pdftext.text(self.write(b"hello", "fake.pdf"))
+        self.assertEqual(filetext.text(self.write(b"hello", "fake2.pdf"), "fake2.pdf"), "", "unreadable: no text")
+        self.assertEqual(pdftext.text(self.write(make_pdf(b"q 100 0 0 100 0 0 cm Q"))), "", "a page with no text")
+
+    def test_other_kinds(self):
+        import filetext, zipfile
+        z = Path(self.tmp.name) / "lab.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("lab/model.slx", "x")
+            f.writestr("lab/run.m", "y")
+        self.assertEqual(filetext.text(z, "lab.zip"), "Files in this zip: lab/model.slx; lab/run.m")
+        self.assertEqual(filetext.text(self.write("x = 1;  % å\n\nplot(x)".encode(), "a.m"), "a.m"), "x = 1; % å plot(x)")
+        self.assertEqual(filetext.text(self.write(b"\x00", "a.exe"), "a.exe"), "")
+        self.assertEqual(len(filetext.text(self.write(b"word " * 5000, "long.txt"), "long.txt", 100)), 100)
+
+
 class FileTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1493,9 +1560,65 @@ class AICourseTests(ServerBase):
     def sent(self):
         return " ".join(json.dumps(r[3]) for r in self.ai.requests if r[0] == "POST")
 
+    def download_pdf(self, course_id, words):
+        """Pretend you downloaded one of a course's files: a real PDF containing `words`."""
+        f = next(f for f in self.cache.course_graph(course_id)["files"] if not f["locked"])
+        name = f["name"] if f["name"].lower().endswith(".pdf") else f["name"] + ".pdf"
+        with self.cache.connect() as db:
+            db.execute("UPDATE files SET name = ? WHERE id = ?", (name, f["id"]))
+        rel = f"files/{f['id']}-{name}"
+        path = self.files.data_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(make_pdf(b"BT /F1 12 Tf 72 700 Td (" + words.encode() + b") Tj ET"))
+        self.cache.save_download({"file_id": f["id"], "course_id": course_id, "name": name, "path": rel, "size": 1,
+                                  "updated_at": None, "modified_at": None, "fetched_at": time.time(), "old_copies": "[]"})
+        def forget():
+            with self.cache.connect() as db:
+                db.execute("DELETE FROM downloads WHERE file_id = ?", (f["id"],))
+        self.addCleanup(forget)
+        return f["id"], name
+
+    def test_reading_files_is_a_separate_opt_in(self):
+        self.setup_fake()
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        file_id, name = self.download_pdf(1, "Use MatlabAndSimulink.zip for part 2")
+        self.assertFalse(self.status(1)["reads_files"], "off until you turn it on")
+        self.assertNotIn("MatlabAndSimulink", self.preview(1)[1]["prompts"][0], "names only")
+        self.assertIn("files themselves are never sent", self.preview(1)[1]["note"])
+        self.assertEqual(self.post("/api/ai/course/read-files", {"course_id": 1, "on": True})[0], 400, "must confirm")
+        self.assertEqual(self.post("/api/ai/course/read-files", {"course_id": 2, "on": True, "confirm": True})[0], 409,
+                         "only on a course the AI works on")
+        status, out = self.post("/api/ai/course/read-files", {"course_id": 1, "on": True, "confirm": True})
+        self.assertEqual((status, out["reads_files"]), (200, True))
+        prev = self.preview(1)[1]
+        self.assertIn(f"{name} | ", prev["prompts"][0])
+        self.assertIn("text: Use MatlabAndSimulink.zip for part 2", prev["prompts"][0])
+        self.assertIn("the start of the text of each file you downloaded", prev["note"])
+        self.assertFalse(prev["agreed"])
+        # agreeing to names only earlier doesn't cover file text: the page must show the preview again
+        status, out = self.post("/api/ai/course/run", {"course_id": 1})
+        self.assertEqual((status, out.get("needs_agreement")), (409, True))
+        self.ai.reply = '{"links": []}'
+        self.assertEqual(self.post("/api/ai/course/run", {"course_id": 1, "agree": True})[0], 200)
+        self.assertIn("MatlabAndSimulink", self.sent())
+        # "Rank with AI" on a task in this course gets the downloaded file's text as well
+        task = self.cache.tasks(1)[0]
+        only_this = {"main": [], "maybe": [], "all": [{"type": "file", "id": file_id, "name": name, "score": 30,
+                                                       "reasons": ["test"], "locked": False}]}
+        with mock.patch.object(relevance, "suggest", lambda *a, **k: json.loads(json.dumps(only_this))):
+            cands = self.app._ai_candidates(dict(self.cache.task(task["id"])))
+            self.assertIn("MatlabAndSimulink", cands[0].get("excerpt", ""))
+        # Stop turns it off too, so turning the AI on again later starts with names only
+        self.post("/api/ai/course", {"course_id": 1, "on": False})
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        self.assertFalse(self.status(1)["reads_files"])
+        self.assertNotIn("MatlabAndSimulink", self.preview(1)[1]["prompts"][0])
+        with mock.patch.object(relevance, "suggest", lambda *a, **k: json.loads(json.dumps(only_this))):
+            self.assertNotIn("excerpt", self.app._ai_candidates(dict(self.cache.task(task["id"])))[0])
+
     def test_button_only_with_a_provider(self):
-        self.assertEqual(self.status(1), {"ready": False, "provider": "off", "opted_in": False, "last_run": None, "links": 0,
-                                          "running": None})
+        self.assertEqual(self.status(1), {"ready": False, "provider": "off", "opted_in": False, "reads_files": False,
+                                          "last_run": None, "links": 0, "running": None})
         self.assertEqual(self.post("/api/ai/course", {"course_id": 1, "on": True})[0], 409, "no provider: can't turn it on")
         self.setup_fake()
         self.assertEqual((self.status(1)["ready"], self.status(1)["opted_in"]), (True, False), "off until the user says")

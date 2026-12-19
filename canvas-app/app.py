@@ -29,6 +29,7 @@ from urllib.parse import quote
 import ai
 import ai_files
 import content
+import filetext
 import office
 import relevance
 import settings
@@ -345,6 +346,7 @@ class App:
         cands = material["all"][:ai.MAX_CANDIDATES]
         bodies = self.cache.page_bodies(task["course_id"], [c["url"] for c in cands if c["type"] == "page"])
         downloads = self.cache.downloads()
+        reads = bool(self.files) and ai_files.reads_files(task["course_id"])
         for c in cands:
             key = ("file", c["id"]) if c["type"] == "file" else ("page", c["url"])
             c["modules"] = where.get(key, [])
@@ -355,6 +357,11 @@ class App:
                 c["downloaded"] = c["id"] in downloads
                 if folders.get(c["id"]):
                     c["folder"] = folders[c["id"]]
+                if reads and c["downloaded"] and filetext.readable(c["name"]):  # only with the course's file opt-in
+                    path = self.files.local_path(c["id"])
+                    text = filetext.text(path, c["name"], ai.MAX_FILE_EXCERPT) if path else ""
+                    if text:
+                        c["excerpt"] = text
         return cands
 
     def api_rank(self, query, body=None):

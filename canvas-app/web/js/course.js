@@ -402,10 +402,31 @@ function aiCourseControl(courseId) {
       last ? el("span", { class: "muted" }, `${s.links} file${s.links === 1 ? "" : "s"} connected to tasks, by ${last.model} ${relativeTime(last.at)}. `)
            : el("span", { class: "muted" }, "Not run yet. "),
       action(last ? "Look again" : "Find where files belong", () => aiCourseRun(courseId, show, refresh, box, !!(last && last.more), !!last)),
-      action("Stop", async () => show(await post("/api/ai/course", { course_id: courseId, on: false })), "link"));
+      action("Stop", async () => show(await post("/api/ai/course", { course_id: courseId, on: false })), "link"),
+      aiReadFilesLine(courseId, s, show));
   };
   refresh();
   return box;
+}
+
+// The second opt-in: let the AI read the text of files you downloaded from this course (off until you say so).
+function aiReadFilesLine(courseId, s, show) {
+  const set = async (on) => {
+    if (on && !confirm("Let the AI read the files you've downloaded from this course?\n\n" +
+        "When you press “Find where files belong” here, or “Rank with AI” on one of this course's tasks, the app will " +
+        "also send the start of the text of each file you've downloaded from this course (PDF, Word, PowerPoint, " +
+        "Excel, text and code files, and the list of what's in zip files) to the AI service you set up.\n\n" +
+        "Files you haven't downloaded are never read, and nothing is downloaded for this. Course files can contain " +
+        "things you'd rather not share. You can turn this off at any time.\n\n" +
+        "Before the next run you'll see exactly what will be sent.")) return;
+    show(await post("/api/ai/course/read-files", { course_id: courseId, on, confirm: on }));
+  };
+  return el("p", { class: "small ai-read-files" }, s.reads_files
+    ? [el("span", {}, "The AI also reads the text of files you've downloaded from this course. "),
+       action("Stop reading files", () => set(false), "link")]
+    : [el("span", { class: "muted" }, "The AI sees file names only. "),
+       action("Let it read files you've downloaded…", () => set(true), "link"),
+       el("span", { class: "muted" }, " It finds more that way, for example when the instructions say which files you need.")]);
 }
 
 async function aiCourseRun(courseId, show, refresh, box, more, fresh) {

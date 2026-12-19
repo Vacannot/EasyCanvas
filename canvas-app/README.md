@@ -47,6 +47,11 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   module and folder, and the first lines of each task's description only if you tick that. The files it
   finds show on the task's page under "Material for this task", marked **Suggested by AI** with the AI's
   reason; **Remove** takes away a wrong one for good. **Stop** turns it off for the course again.
+  Below it, **Let it read files you've downloaded…** (a second choice, off until you confirm it) also sends
+  the start of the text of the files you downloaded from that course (PDF, Word, PowerPoint, Excel, text
+  and code, and what's inside zip files), both for "Find where files belong" and for "Rank with AI" on that
+  course's tasks. It finds more that way, for example when the lab instructions say which zip you need.
+  Files you haven't downloaded are never read. Scanned PDFs have no text to read.
 - **Taking quizzes.** Classic quizzes that show all questions at once can be taken in the app: start an
   attempt, answer (saved in Canvas as you go, with a timer if the quiz has one), turn in, see your score.
   **See answers** on any finished attempt shows your answers with right/wrong and points, as far as Canvas
@@ -113,7 +118,8 @@ variables are listed at the top of `settings.py`.
 | `files.py` | downloads, pictures inside pages, "show in folder" |
 | `office.py` | shows Word, PowerPoint and Excel files and zip contents (standard library only) |
 | `ai.py` | optional AI ranking: settings, keys (one per service, next to your token), the three kinds of provider (OpenAI-compatible, Anthropic, command-line tools) |
-| `ai_files.py` | the AI on one course: which courses it may work on, "Find where files belong", the links it found |
+| `ai_files.py` | the AI on one course: which courses it may work on (and whether it may read your downloaded files), "Find where files belong", the links it found |
+| `pdftext.py`, `filetext.py` | text from downloaded files for the AI: a PDF reader with the standard library only, and Office, text, code and zip listings |
 | `groups.py` | joining and leaving groups; the people list |
 | `updates.py` | checking GitHub for a newer version and installing it |
 | `quizzes.py` | taking a quiz: start or resume an attempt, save answers, turn in |
@@ -134,7 +140,8 @@ variables are listed at the top of `settings.py`.
 - Your token stays on this computer and is only ever sent to Canvas.
 - AI is off until you turn it on. Your AI key is saved next to the token, only for the service you saved
   it for, and is never shown on the page. Ranking sends task and material names and short excerpts (never
-  your token, grades or files) to the service you chose, and asks you before the first time. "Find where
+  your token or grades) to the service you chose, and asks you before the first time. The text of your
+  downloaded files goes along only for courses where you turned on reading files. "Find where
   files belong" works only on courses you turned the AI on for, and shows you the exact text first. A
   command-line tool runs with its tools off (or read-only), in an empty folder, without your token in its
   environment.

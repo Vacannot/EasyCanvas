@@ -12,7 +12,10 @@ Rules:
   background: a run starts only when the user presses the button.
 - Before the first run for a course, the page shows the exact text that will be sent, and the user agrees.
   By default only names are sent; the first lines of each task's description only if the user ticks that.
-- Never the token, grades, or the files themselves.
+- Never the token or grades. The files themselves only for courses where the user also turned on "Let the AI read
+  files you've downloaded" (a second, separate opt-in, "read_files" in data/ai.json): then the text of files the
+  user already downloaded from that course (filetext.py) goes along with their names, here and in "Rank with AI".
+  Nothing is downloaded for it.
 
 The HTTP handlers at the bottom are plain functions taking the App (server.py calls handler(app, query,
 body)), registered into App.GET/App.POST by app.py.
@@ -26,6 +29,7 @@ from http import HTTPStatus
 
 import ai
 import content
+import filetext
 import relevance
 import settings
 from server import _int
@@ -34,6 +38,7 @@ MAX_TASKS = 80          # tasks sent per course (the ones due soonest and most r
 MAX_FILES = 200         # files per question; bigger courses are asked in several parts
 MAX_CHARS = 12000       # characters of file lines per question (command-line tools get the prompt as text)
 MAX_DESC = 300          # characters of a task's description, when the user agrees to send them
+MAX_FILE_TEXT = 600     # characters of a downloaded file's text per file, when the user lets the AI read files
 MIN_SCORE = 5           # the AI's "maybe" and up are kept (they show under "Maybe related"); below is dropped
 ANSWER_TTL = 30 * 86400
 
@@ -73,9 +78,43 @@ def set_opted_in(course_id, on):
     ai._write_json(settings.AI_CONFIG_FILE, data)
 
 
+def reads_files(course_id):
+    """Did the user also let the AI read the files they downloaded from this course? (Only with the course opted in.)"""
+    return course_id in opted_in() and course_id in {c for c in _config().get("read_files") or [] if isinstance(c, int)}
+
+
+def set_reads_files(course_id, on):
+    data = _config()
+    ids = [c for c in data.get("read_files") or [] if isinstance(c, int) and c != course_id]
+    if on:
+        ids.append(course_id)
+    data["read_files"] = sorted(ids)
+    ai._write_json(settings.AI_CONFIG_FILE, data)
+
+
+def file_texts(cache, local_path, course_id, limit=MAX_FILE_TEXT):
+    """{file id: text} of the files you downloaded from a course (empty unless you let the AI read them).
+    local_path: Files.local_path (file id -> the downloaded copy, or None)."""
+    if not reads_files(course_id) or local_path is None:
+        return {}
+    out = {}
+    for d in cache.downloads().values():
+        if d.get("course_id") != course_id or not filetext.readable(d.get("name")):
+            continue
+        try:
+            path = local_path(d["file_id"])
+        except Exception:  # a FileError for a path outside the data folder: skip it
+            path = None
+        t = filetext.text(path, d["name"], limit) if path else ""
+        if t:
+            out[d["file_id"]] = t
+    return out
+
+
 def _agreement(course_id, more):
     cfg = ai.load_config()
-    return f"{ai._scope(cfg['provider'], cfg['base_url'])}|{course_id}|{'descriptions' if more else 'names'}"
+    files = "|files" if reads_files(course_id) else ""
+    return f"{ai._scope(cfg['provider'], cfg['base_url'])}|{course_id}|{'descriptions' if more else 'names'}{files}"
 
 
 def agreed(course_id, more):
@@ -91,7 +130,7 @@ def agree(course_id, more):
         ai._write_json(settings.AI_CONFIG_FILE, data)
 
 
-def privacy_note(more):
+def privacy_note(more, files=False):
     cfg = ai.load_config()
     preset = ai.PROVIDERS.get(cfg["provider"]) or {}
     if preset.get("kind") == "cli":
@@ -101,9 +140,14 @@ def privacy_note(more):
     else:
         where = f"is sent to {ai._host(cfg['base_url']) or 'the AI service'}"
     extra = " and the first lines of each task's description" if more else ""
+    if files:
+        tail = (", and the start of the text of each file you downloaded from this course (PDF, Word, PowerPoint, "
+                "Excel, text and code files, and the list of what's in zip files). Your Canvas token and grades "
+                "are never sent.")
+    else:
+        tail = ". Your Canvas token, your grades and your files themselves are never sent."
     return (f"Finding where this course's files belong {where}: the course's name, its task names (with kind, "
-            f"due date and module){extra}, and its file names (with their module and folder). Your Canvas "
-            "token, your grades and your files themselves are never sent.")
+            f"due date and module){extra}, and its file names (with their module and folder){tail}")
 
 
 # ---------- the question ----------
@@ -111,7 +155,7 @@ def _when(text):
     return (text or "")[:10]
 
 
-def build_prompts(course_name, graph, tasks, more=False):
+def build_prompts(course_name, graph, tasks, more=False, texts=None):
     """[(prompt text, {"t1": task id}, {"f1": file id})], one per part of a big course."""
     modules = {m["id"]: m["name"] for m in graph["modules"]}
     where = {}  # ("file", id) or ("task", id) -> module names
@@ -160,6 +204,8 @@ def build_prompts(course_name, graph, tasks, more=False):
             bits.append("module: " + "; ".join(where[("file", f["id"])][:2]))
         if f.get("folder"):
             bits.append("folder: " + f["folder"])
+        if texts and texts.get(f["id"]):
+            bits.append("text: " + texts[f["id"]])
         line = " | ".join(b.replace("\n", " ") for b in bits)
         if current and (len(current) >= MAX_FILES or chars + len(line) > MAX_CHARS):
             parts.append(current)
@@ -216,8 +262,9 @@ def parse_links(text, tids, fids):
 
 # ---------- running it ----------
 class Placer:
-    def __init__(self, cache):
+    def __init__(self, cache, local_path=None):
         self.cache = cache
+        self.local_path = local_path
         self._busy = threading.Lock()
         self.progress = {}  # course id: {"done", "total", "started_at"} while a run is going (for the page's bar)
 
@@ -232,14 +279,15 @@ class Placer:
                 t["description"] = json.loads(t.get("raw") or "{}").get("description") or ""
         for t in tasks:
             t.pop("raw", None)
-        return build_prompts(course["name"], graph, tasks, more), graph
+        texts = file_texts(self.cache, self.local_path, course_id)
+        return build_prompts(course["name"], graph, tasks, more, texts), graph
 
     def preview(self, course_id, more=False):
         """Exactly what a run would send, for the page to show before the first run."""
         if course_id not in opted_in():
             raise Error("The AI isn't set to work on this course.")
         prompts, _ = self._inputs(course_id, more)
-        return {"system": SYSTEM, "prompts": [p for p, _, _ in prompts], "note": privacy_note(more),
+        return {"system": SYSTEM, "prompts": [p for p, _, _ in prompts], "note": privacy_note(more, reads_files(course_id)),
                 "agreed": agreed(course_id, more)}
 
     def run(self, course_id, more=False, fresh=False):
@@ -285,7 +333,7 @@ def status(cache, course_id, placer=None):
     s = ai.public_settings()
     on = course_id in opted_in()
     running = placer.progress.get(course_id) if placer else None
-    return {"ready": s["ready"], "provider": s["provider"], "opted_in": on,
+    return {"ready": s["ready"], "provider": s["provider"], "opted_in": on, "reads_files": reads_files(course_id),
             "last_run": cache.get_state(f"ai_files:{course_id}") if on else None,
             "links": len(cache.ai_links(course_id)) if on else 0,
             "running": dict(running, seconds=round(time.time() - running["started_at"])) if running else None}
@@ -311,7 +359,7 @@ def add_to_material(cache, task, material, downloads):
 # ---------- HTTP handlers (registered by app.py) ----------
 def _placer(app):
     if not hasattr(app, "_placer"):
-        app._placer = Placer(app.cache)
+        app._placer = Placer(app.cache, app.files.local_path if getattr(app, "files", None) else None)
     return app._placer
 
 
@@ -341,6 +389,22 @@ def api_opt_in(app, query, body=None):
     if on and not any(c["id"] == course_id for c in app.cache.courses()):
         return HTTPStatus.NOT_FOUND, {"error": "This course isn't in the app."}
     set_opted_in(course_id, on)
+    if not on:
+        set_reads_files(course_id, False)  # turning the AI on again later starts without file reading
+    return HTTPStatus.OK, status(app.cache, course_id)
+
+
+def api_read_files(app, query, body=None):
+    """Turn "Let the AI read files you've downloaded" on or off for a course. On needs confirm: true."""
+    body = body or {}
+    course_id, on = body.get("course_id"), body.get("on")
+    if not isinstance(course_id, int) or not isinstance(on, bool):
+        return HTTPStatus.BAD_REQUEST, {"error": "need course_id and on (true or false)"}
+    if on and course_id not in opted_in():
+        return HTTPStatus.CONFLICT, {"error": "Let the AI work on this course first."}
+    if on and body.get("confirm") is not True:
+        return HTTPStatus.BAD_REQUEST, {"error": "need confirm: true"}
+    set_reads_files(course_id, on)
     return HTTPStatus.OK, status(app.cache, course_id)
 
 
@@ -355,7 +419,7 @@ def api_run(app, query, body=None):
         return HTTPStatus.CONFLICT, {"error": "Set up an AI provider in Settings first."}
     if not agreed(course_id, more):
         if body.get("agree") is not True:
-            return HTTPStatus.CONFLICT, {"needs_agreement": True, "note": privacy_note(more)}
+            return HTTPStatus.CONFLICT, {"needs_agreement": True, "note": privacy_note(more, reads_files(course_id))}
         agree(course_id, more)
     try:
         info = _placer(app).run(course_id, more, fresh=body.get("fresh") is True)
@@ -376,4 +440,4 @@ def api_remove(app, query, body=None):
 
 
 GET = {"/api/ai/course": api_status, "/api/ai/course/preview": api_preview}
-POST = {"/api/ai/course": api_opt_in, "/api/ai/course/run": api_run, "/api/ai/link/remove": api_remove}
+POST = {"/api/ai/course": api_opt_in, "/api/ai/course/read-files": api_read_files, "/api/ai/course/run": api_run, "/api/ai/link/remove": api_remove}
