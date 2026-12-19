@@ -74,7 +74,8 @@ class App:
                         self.files.remember_source(info["id"], info["source"])
                     course = f"?course={info['course_id']}" if info.get("course_id") else ""
                     return f"/files/{info['id']}/image{course}"
-                return f"/#/file/{info['id']}"
+                # a file the app doesn't list (hidden from students, another course's) opens in Canvas instead
+                return f"/#/file/{info['id']}" if cache.file(info["id"]) else None
             if use == "image":
                 return None
             if kind == "page" and info.get("course_id") in known_courses:

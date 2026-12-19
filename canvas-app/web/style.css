@@ -228,3 +228,19 @@ kbd { font: .8rem ui-monospace, monospace; border: 1px solid var(--line); border
 .shortcuts kbd + kbd { margin-left: .3rem; }
 .table-wrap { overflow-x: auto; max-width: 100%; }
 .table-wrap:focus-visible { outline-offset: 0; }
+
+/* ---------- a file beside the page (wide windows) ---------- */
+body.side-open .layout { grid-template-columns: 280px minmax(0, 1fr) minmax(420px, 46%); }
+body.side-open main { max-width: none; }
+body.side-open .task-layout { grid-template-columns: minmax(0, 1fr); }
+body.side-open aside.material { position: static; }
+#side { position: sticky; top: var(--header-h, 50px); height: calc(100vh - var(--header-h, 50px)); overflow: auto;
+        background: var(--panel); border-left: 1px solid var(--line); padding: 0 1rem 1rem; }
+#side[hidden] { display: none; }
+#side .side-bar { position: sticky; top: 0; z-index: 1; display: flex; justify-content: space-between; align-items: center;
+                  gap: 1rem; padding: .6rem 0; background: var(--panel); border-bottom: 1px solid var(--line);
+                  margin-bottom: .6rem; font-size: .9rem; }
+#side .side-title { font-size: 1.1rem; margin: .2rem 0 .5rem; }
+#side iframe.pdf { height: calc(100vh - var(--header-h, 50px) - 190px); min-height: 360px; }
+#side pre.text-file { max-height: none; }
+@media (max-width: 1099px) { #side { display: none; } }

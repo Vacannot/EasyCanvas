@@ -172,6 +172,11 @@ _Last updated: 2026-12-18_
   dark, saved in the browser's localStorage; content frames get the same `data-theme`). 75 tests pass.
 - **Linux (2026-12-19):** `canvas-app/LINUX.md` guide; "Show in folder" gives a plain message with the
   folder when `xdg-open` is missing (minimal systems, WSL). Not yet tried on a real Linux machine.
+- **Linked files and side panel (2026-12-19):** the sync also fetches files linked from task descriptions,
+  pages, announcements and discussions (not only module files; `SYNC_VERSION` 6). About 430 files were
+  missing before. A file link the app still can't list opens in Canvas. On windows ≥ 1100 px, file links
+  open in a panel on the right (`openBeside` in `files.js`; links inside Canvas text frames too), with
+  "Open as page" and Close/Esc.
 - Git repository set up (branch `main`, no remote yet).
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
   user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.

@@ -39,6 +39,7 @@ function route() {
   }
   window.scrollTo(0, 0);
   setNav(false);
+  if (hash.startsWith("#/file/")) closeBeside();
 }
 
 // ---------- page chrome: tab title, focus, course list on narrow screens, shortcuts ----------
@@ -73,7 +74,7 @@ function setNav(open) {
 }
 
 const SHORTCUTS = [["/", "Search"], ["u", "Upcoming"], ["g", "Grades"], ["[  ]", "Previous or next tab in a course"],
-                   ["Esc", "Close the search or the course list"]];
+                   ["Esc", "Close the search, the course list or the file beside the page"]];
 
 function setupChrome() {
   document.getElementById("menu-button").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
@@ -84,6 +85,7 @@ function setupChrome() {
   window.addEventListener("hashchange", () => { if (!document.activeElement?.closest?.(".search")) main().focus({ preventScroll: true }); });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && document.body.classList.contains("nav-open")) { setNav(false); return; }
+    if (e.key === "Escape" && document.body.classList.contains("side-open") && !e.target.closest?.(".search")) { closeBeside(); return; }
     const t = e.target;
     if (e.ctrlKey || e.metaKey || e.altKey || t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
     if (e.key === "u") location.hash = "#/";

@@ -2,23 +2,26 @@
 // files.js: A file's page and what it shows (PDF, pictures, text, Office files, zips).
 
 // ---------- files ----------
-async function renderFile(id) {
-  fill(main(), el("p", { class: "muted" }, "Loading…"));
+// into: where to draw it, the main view (its own page, #/file/<id>) or the side panel (sideBody()).
+async function renderFile(id, into) {
+  const inSide = Boolean(into);
+  const box = into || main();
+  fill(box, el("p", { class: "muted" }, "Loading…"));
   let f;
   try {
     f = await api(`/api/file?id=${id}`);
   } catch (e) {
-    fill(main(), el("p", { class: "error" }, e.message));
+    fill(box, el("p", { class: "error" }, e.message));
     return;
   }
-  if (location.hash !== `#/file/${id}`) return;
-  if (f.course_id) renderCourses(f.course_id);
+  if (inSide ? side.fileId !== id : location.hash !== `#/file/${id}`) return;  // something else was opened meanwhile
+  if (f.course_id && !inSide) renderCourses(f.course_id);
   const dl = f.download;
   const fetchIt = async () => {
     await post("/api/download", { file_id: id });
     delete state.material[f.course_id];
     state.updated = (await api("/api/updated")).files;
-    renderFile(id);
+    renderFile(id, into);
   };
   let actions;
   if (f.locked && !dl) {
@@ -36,10 +39,10 @@ async function renderFile(id) {
     actions.push(el("a", { href: `/files/${id}/view`, download: f.name }, "Save a copy"));
   }
   if (f.canvas_url) actions.push(outLink(f.canvas_url, "Open in Canvas"));
-  fill(main(),
+  fill(box,
     f.course_name ? el("div", { class: "crumbs" }, el("a", { href: `#/course/${f.course_id}/files` }, f.course_name),
                        f.folder ? ` / ${f.folder}` : "") : null,
-    el("h1", {}, f.name, f.updated ? el("span", { class: "badge s-updated" }, "updated in Canvas") : null),
+    el(inSide ? "h2" : "h1", { class: inSide ? "side-title" : null }, f.name, f.updated ? el("span", { class: "badge s-updated" }, "updated in Canvas") : null),
     el("div", { class: "facts" },
       f.size !== null ? el("span", {}, fmtSize(f.size)) : null,
       f.modified_at || f.updated_at ? el("span", {}, `Changed ${fmtDay(f.modified_at || f.updated_at)}`) : null,
@@ -100,3 +103,49 @@ async function zipPreview(id) {
       el("span", { class: "muted" }, ` · ${fmtSize(e.size)}`)))),
     viewer);
 }
+
+// ---------- the side panel: a file next to the page you're on (wide windows) ----------
+const side = { fileId: null };
+const wideEnough = matchMedia("(min-width: 1100px)");
+
+function sideBody() { return document.querySelector("#side .side-body"); }
+
+// Opens a file link beside the current page when there's room; false means "follow the link as usual".
+function openBeside(id) {
+  if (!wideEnough.matches || location.hash.startsWith("#/file/") || setupNeeded()) return false;
+  const panel = document.getElementById("side");
+  side.fileId = id;
+  document.documentElement.style.setProperty("--header-h", `${document.querySelector("header").offsetHeight}px`);
+  fill(panel,
+    el("div", { class: "side-bar" },
+      el("a", { href: `#/file/${id}` }, "Open as page"),
+      button("Close", closeBeside)),
+    el("div", { class: "side-body" }));
+  panel.hidden = false;
+  document.body.classList.add("side-open");
+  renderFile(id, sideBody());
+  panel.querySelector(".side-bar button").focus({ preventScroll: true });
+  return true;
+}
+
+function closeBeside() {
+  const panel = document.getElementById("side");
+  if (panel.hidden) return;
+  const hadFocus = panel.contains(document.activeElement);
+  side.fileId = null;
+  panel.hidden = true;
+  fill(panel);
+  document.body.classList.remove("side-open");
+  if (hadFocus) main().focus({ preventScroll: true });
+}
+
+// A click on a link to a file (in the app, or inside a Canvas text frame): open it beside the page.
+function fileLinkClick(e) {
+  if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const a = e.target.closest && e.target.closest("a[href]");
+  if (!a || a.closest(".side-bar")) return;  // "Open as page" means its own page
+  const m = a && a.getAttribute("href").match(/^\/?#\/file\/(\d+)$/);
+  if (m && openBeside(Number(m[1]))) e.preventDefault();
+}
+document.addEventListener("click", fileLinkClick);
+wideEnough.addEventListener("change", () => { if (!wideEnough.matches) closeBeside(); });

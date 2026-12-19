@@ -25,6 +25,7 @@ from rows import (  # noqa: F401 - also used as sync.<name> by other modules and
     group_rows, is_finished, is_task, kind, link_rows, module_rows,
     page_row, quiz_row, status, submission_row, task_row,
 )
+import content
 from settings import CanvasError, NoTokenError, SetupError, SignInError
 
 log = logging.getLogger("canvas-app.sync")
@@ -35,8 +36,8 @@ LIST_WORKERS = 4  # inside one course: its lists (tasks, modules, pages, files â
 
 # Raise this when a sync starts fetching more of each course, so finished courses get fetched once more.
 # 1: tasks. 2: modules, pages, files, announcements. 3: page text, links, your submissions.
-# 4: syllabus, quizzes, discussions. 5: groups.
-SYNC_VERSION = 5
+# 4: syllabus, quizzes, discussions. 5: groups. 6: files linked from texts (not only from modules).
+SYNC_VERSION = 6
 
 # Pages known only from modules have no "last changed" date until they're fetched, so their text is fetched
 # again when it's older than this (pages from the Pages list are fetched only when they change).
@@ -227,43 +228,6 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
                  front_page=int(bool(r.get("front_page") or p["front_page"])),
                  locked=int(bool(r.get("locked_for_user"))))
 
-    # Files: the Files area, plus files linked from modules. When the Files area is closed, Canvas still
-    # answers for each linked file on its own, so those are fetched one by one.
-    folders = {}
-    try:
-        for f in area("folders"):
-            folders[f["id"]] = "/".join((f.get("full_name") or "").split("/")[1:])  # drop "course files"
-    except Closed:
-        pass  # files are still listed, just without folder names
-    try:
-        files = area("files")
-    except Closed:
-        out["notes"].append("The Files area is closed in this course; files linked from modules are shown.")
-        files = []
-    stamp = now.timestamp()
-    out["files"] = [file_row(course_id, f, folders, stamp) for f in files]
-    have = {f["id"] for f in out["files"]}
-    known_files, downloaded = known.get("files") or {}, known.get("downloaded") or set()
-    wanted = []
-    for it in items:
-        fid = it["content_id"]
-        if it["type"] != "File" or not fid or fid in have:
-            continue
-        have.add(fid)
-        old = known_files.get(fid)
-        if (old and fid not in downloaded and old.get("fetched_at")
-                and now - datetime.fromtimestamp(old["fetched_at"], timezone.utc) < FILE_REFRESH):
-            out["files"].append({k: old.get(k) for k in FILE_COLUMNS})  # as the cache has it
-            continue
-        wanted.append(it)
-    results = fetch_each("files", [f"courses/{course_id}/files/{it['content_id']}" for it in wanted])
-    for it, meta in zip(wanted, results):
-        if isinstance(meta, CanvasError):
-            if meta.status not in (401, 403, 404):
-                raise meta
-            meta = {"id": it["content_id"], "display_name": it["title"], "locked_for_user": True}  # hidden
-        out["files"].append(file_row(course_id, meta, folders, stamp))
-
     try:
         anns = area("announcements")
     except Closed as e:
@@ -339,6 +303,55 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
     for d in out["discussions"]:
         links += link_rows(course_id, "discussion", d["id"], d["message"], base_url)
     out["links"] = links
+    # files those texts link to (not pictures, which are fetched when a page is shown), in this course
+    linked_files = []
+    for body in ([a.get("description") for a in assignments if a["id"] in task_ids] + [p["body"] for p in out["pages"]]
+                 + [a.get("message") for a in anns] + [d["message"] for d in out["discussions"]]):
+        for info in content.links(body, base_url):
+            if info["kind"] == "file" and info["as"] == "link" and info.get("course_id") in (None, course_id):
+                linked_files.append(info["id"])
+
+    # Files: the Files area, plus files linked from modules and from the texts above. When the Files area is
+    # closed, Canvas still answers for each linked file on its own, so those are fetched one by one.
+    folders = {}
+    try:
+        for f in area("folders"):
+            folders[f["id"]] = "/".join((f.get("full_name") or "").split("/")[1:])  # drop "course files"
+    except Closed:
+        pass  # files are still listed, just without folder names
+    try:
+        files = area("files")
+    except Closed:
+        out["notes"].append("The Files area is closed in this course; files linked from modules and texts are shown.")
+        files = []
+    stamp = now.timestamp()
+    out["files"] = [file_row(course_id, f, folders, stamp) for f in files]
+    have = {f["id"] for f in out["files"]}
+    known_files, downloaded = known.get("files") or {}, known.get("downloaded") or set()
+    # files linked from modules, then from task descriptions, pages, announcements and discussions
+    candidates = [(it["content_id"], it["title"]) for it in items if it["type"] == "File" and it["content_id"]]
+    candidates += [(fid, None) for fid in linked_files]
+    wanted = []
+    for fid, title in candidates:
+        if fid in have:
+            continue
+        have.add(fid)
+        old = known_files.get(fid)
+        if (old and fid not in downloaded and old.get("fetched_at")
+                and now - datetime.fromtimestamp(old["fetched_at"], timezone.utc) < FILE_REFRESH):
+            out["files"].append({k: old.get(k) for k in FILE_COLUMNS})  # as the cache has it
+            continue
+        wanted.append((fid, title))
+    results = fetch_each("files", [f"courses/{course_id}/files/{fid}" for fid, _ in wanted])
+    for (fid, title), meta in zip(wanted, results):
+        if isinstance(meta, CanvasError):
+            if meta.status not in (401, 403, 404):
+                raise meta
+            if title is None:
+                continue  # a link to a file that's hidden or gone: nothing to list
+            meta = {"id": fid, "display_name": title, "locked_for_user": True}  # hidden
+        out["files"].append(file_row(course_id, meta, folders, stamp))
+
     return out
 
 

@@ -305,9 +305,26 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(course["error"])
         self.assertTrue(any("Files" in n for n in course["notes"]))
         m = self.cache.material(1)
-        self.assertEqual(sorted(f["name"] for f in m["files"]), ["Exercises.pdf", "Lecture 1.pdf", "Old notes.pdf"],
-                         "files linked from modules are still listed")
+        self.assertEqual(sorted(f["name"] for f in m["files"]),
+                         ["Exercises.pdf", "Lecture 1.pdf", "Old notes.pdf", "Syllabus.pdf"],
+                         "files linked from modules, and from texts (Syllabus.pdf: only a page links it), are listed")
         self.assertEqual(len(m["modules"]), 2)
+
+    def test_files_linked_only_from_texts(self):
+        # most Chalmers courses close the Files area; a task description can link a file no module has
+        self.fake.data["courses/1/files"] = CanvasError(403, "x", "closed")
+        self.fake.data["courses/1/assignments"][0]["description"] += (
+            '<a href="https://canvas.example/courses/1/files/708?verifier=X&wrap=1">sheet</a>'
+            '<a href="/courses/1/files/799">removed</a> <a href="/courses/9/files/800">other course</a>')
+        self.fake.data["courses/1/files/708"] = {"id": 708, "display_name": "Sheet 4.pdf", "size": 10,
+                                                 "url": "https://canvas.example/files/708/download?verifier=Q"}
+        self.syncer.run()
+        self.assertEqual(self.cache.file(708)["name"], "Sheet 4.pdf")
+        self.assertIsNone(self.cache.file(799), "a link to a file that's gone isn't listed")
+        self.assertNotIn("courses/1/files/800", self.fake.calls, "another course's file is that course's business")
+        self.assertNotIn("courses/1/files/705", self.fake.calls, "pictures are fetched when shown, not listed")
+        self.syncer.run()
+        self.assertEqual(self.fake.calls.count("courses/1/files/708"), 1, "known and recent: kept from the cache")
 
     def test_area_error_keeps_earlier_material(self):
         self.syncer.run()
@@ -399,8 +416,8 @@ class SyncTests(unittest.TestCase):
         seen = []
         sync.fetch_course(self.fake, 1, BASE, progress=lambda stage, done=0, total=0: seen.append((stage, done, total)))
         stages = [x[0] for x in seen]
-        self.assertEqual(sorted(set(stages), key=stages.index), ["course lists", "pages", "files", "quizzes", "discussions", "groups"])
-        self.assertIn(("files", 3, 3), seen, "701, 703 and 704 asked about one by one")
+        self.assertEqual(sorted(set(stages), key=stages.index), ["course lists", "pages", "quizzes", "discussions", "groups", "files"])
+        self.assertIn(("files", 4, 4), seen, "701, 703 and 704 (modules) and 702 (a page) asked about one by one")
         self.syncer.run()
         self.assertEqual(self.syncer.status()["now"], [], "nothing left in progress")
 
@@ -945,6 +962,11 @@ class ServerTests(ServerBase):
         self.assertNotIn("script", t["description"])
         self.assertNotIn("onerror", t["description"])
         self.assertIn('href="/#/course/1/page/reading-guide"', t["description"])
+        self.assertIn('href="/#/file/701"', t["description"], "a listed file opens in the app")
+        resolve = self.app.resolver()
+        self.assertEqual(resolve({"kind": "file", "course_id": 1, "id": 702}, "link"), "/#/file/702")
+        self.assertIsNone(resolve({"kind": "file", "course_id": 1, "id": 999}, "link"),
+                          "a file the app doesn't list keeps its Canvas link")
         self.assertEqual(t["rubric"][0]["ratings"][1]["description"], "Some errors")
         self.assertEqual(t["submission"]["rubric"]["c1"]["rating_id"], "r2")
         self.assertEqual(t["submission"]["files"], [{"name": "answer.pdf", "size": 100}])
