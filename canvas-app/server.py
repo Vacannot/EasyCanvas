@@ -72,7 +72,9 @@ def make_handler(app):
             url = urlparse(self.path)
             handler = routes.get(url.path)
             if handler is None:
-                self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
+                # usually a page newer than the running app (updated without restarting it)
+                self._send(HTTPStatus.NOT_FOUND, {"error": "The app doesn't know this request. If you've just "
+                                                  "updated it, close the app and start it again."})
                 return
             try:
                 status, out = handler(app, parse_qs(url.query), body)

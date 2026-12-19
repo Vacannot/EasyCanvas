@@ -2,6 +2,13 @@
 // quiz.js: Taking a classic quiz in the app (the server's quizzes.py talks to Canvas). Starting an attempt and
 // turning it in are confirmed first; answers are saved in Canvas as you go, so leaving the page loses nothing.
 
+// Canvas gives untimed attempts an end years away; show a deadline only when it's real.
+function realEnd(endAt, timeLimit) {
+  if (!endAt) return null;
+  const end = new Date(endAt).getTime();
+  return timeLimit || end - Date.now() < 24 * 3600 * 1000 ? end : null;
+}
+
 // The "Take the quiz" box on a quiz's page: asks the server whether the quiz can be taken here.
 function quizTakeSection(q) {
   const box = el("section", { class: "quiz-take" }, el("h2", {}, "Take the quiz"), el("p", { class: "muted" }, "Checking with Canvas…"));
@@ -17,8 +24,8 @@ function quizTakeSection(q) {
     }
     if (s.in_progress) {
       fill(box, el("h2", {}, "Take the quiz"),
-        el("p", {}, `Your attempt ${s.attempt} is open${s.end_at ? `: time runs out ${fmtDate(s.end_at)}` : ""}. Your answers so far are saved in Canvas.`),
-        el("p", {}, action("Continue the attempt", () => openAttempt(q, box, false), "primary")));
+        el("p", {}, `Your attempt ${s.attempt} is open${realEnd(s.end_at, s.time_limit) ? `: time runs out ${fmtDate(s.end_at)}` : ""}. Your answers so far are saved in Canvas.`),
+        el("p", {}, action("Continue the attempt", () => openAttempt(q, box, false, s), "primary")));
       return;
     }
     if (s.attempts_left === 0) {
@@ -45,7 +52,7 @@ async function openAttempt(q, box, isNew, s) {
     if (!confirm(lines.join("\n"))) return;
   }
   const attempt = await post("/api/quiz/start", { quiz_id: q.id, confirm: isNew });
-  renderAttempt(q, attempt, box);
+  renderAttempt(q, attempt, box, s.time_limit);
 }
 
 // What the page has for one question's answer, in the shape Canvas takes (null: nothing yet).
@@ -142,7 +149,7 @@ function content_text(html) {
   return doc.body.textContent || "";
 }
 
-function renderAttempt(q, attempt, box) {
+function renderAttempt(q, attempt, box, timeLimit) {
   const form = el("form", { class: "quiz-form", onsubmit: (e) => e.preventDefault() });
   const status = el("span", { class: "quiz-status muted", role: "status" });
   const clock = el("span", { class: "quiz-clock" });
@@ -209,8 +216,8 @@ function renderAttempt(q, attempt, box) {
   fill(box, el("h2", {}, `Attempt ${attempt.attempt}`), bar, form,
     el("div", { class: "toolbar" }, action("Turn in…", () => turnIn(false), "primary"), el("span", { class: "muted" }, "Your answers are saved in Canvas as you go.")));
 
-  if (attempt.end_at) {
-    const end = new Date(attempt.end_at).getTime();
+  const end = realEnd(attempt.end_at, timeLimit);
+  if (end) {
     const tick = () => {
       if (!document.contains(box) || finished) return;
       const left = Math.max(0, Math.round((end - Date.now()) / 1000));
