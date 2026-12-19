@@ -177,7 +177,9 @@ _Last updated: 2026-12-18_
   missing before. A file link the app still can't list opens in Canvas. On windows ≥ 1100 px, file links
   open in a panel on the right (`openBeside` in `files.js`; links inside Canvas text frames too), with
   "Open as page" and Close/Esc.
-- Git repository set up (branch `main`, no remote yet).
+- Git repository: branch `main`, published 2026-12-19 to the **public** repo
+  https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
+  keys or anything from `data/`.
 - `previous-work/` (the older canvas-adapter project) looked through and deleted on 2026-12-18 with the
   user's OK. Its code is on GitHub (`Vacannot/canvas-adapter`); its token is in `.canvas_token`.
 
