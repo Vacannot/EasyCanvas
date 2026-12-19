@@ -30,6 +30,7 @@ node_modules/
 Thumbs.db
 .DS_Store
 .claude/settings.local.json
+.claude/worktrees/
 canvas-app/data-fresh/
 
 # written by the app when it updates itself from GitHub

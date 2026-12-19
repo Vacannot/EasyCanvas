@@ -38,9 +38,10 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
   external tools. Never things students create for themselves in Canvas.
 - **Sync** runs once when the app starts and when the user presses Sync. No other background syncing.
   (The update check also asks GitHub once at start and when the user presses the update button; nothing else.)
-- **Files are never downloaded in bulk.** The app lists them; the user chooses what to fetch. The one exception
+- **Files are never downloaded in bulk.** The app lists them; the user chooses what to fetch. Two exceptions
   (allowed by the user on 2026-12-19): on an AI run, the last ~64 KB of each zip in that course, to read the names
-  inside; nothing of the zip is saved.
+  inside (nothing of the zip is saved); and "Download all material…" on ONE task page, only after a window that lists
+  the files with checkboxes and the total size. Never a whole course, never automatically.
 - **Downloaded files are never overwritten.** A newer version in Canvas is marked "updated" and the user
   decides. When they fetch the new version, the old copy is kept next to it, renamed `<name> (old <date>)`
   (decided 2026-12-18).
@@ -277,6 +278,35 @@ _Last updated: 2026-12-19_
   Git now runs with `CREATE_NO_WINDOW` and stdin closed, and the version is looked up once per start (forgotten after an
   install). Anything new that starts a program from the app needs `creationflags=CREATE_NO_WINDOW` on Windows too
   (`ai.py` and `launch.py` already do).
+- **Three features built by parallel agents, merged 2026-12-19** (each in its own worktree; merge conflicts were only
+  two tables before `state` in `cache.py` and the end of `style.css`):
+  - **Search inside downloaded files:** `filesearch.py` puts the text of downloaded files (from `filetext.py`, up to
+    200,000 characters each) into its own FTS5 table `file_search` (rowid = file id), which a sync never touches.
+    `file_search_done` records which version (`cache.download_version`: path|size|fetched_at) was read, so each file is
+    read once per version (scans: 0 characters, not retried). One background thread reads after each download
+    (`Files.download` → `text_index.kick()`) and once at start; deleting a download removes its text in the same
+    transaction. `Cache.search` adds up to 15 `filetext` hits ("Inside your files", highlighted snippet, opens
+    `#/file/<id>`, honours "this course only"). Tests set `CANVAS_APP_INDEX_INLINE=1` (read at once, no thread).
+  - **What's new since you last looked:** `changes.py`. Inside each course's sync transaction (`cache.replace_course_data`
+    → `changes.record`) old rows are compared with the new ones: new grades/changed scores, new comments from others on
+    your submission, new announcements (posted ≤ 7 days before the sync), downloads that became "updated", new module
+    files, new tasks, moved due dates (from → to). Table `changes` (kept across syncs; unseen changes of one thing are
+    merged; pruned after 30 days). Nothing is recorded on a course's first good sync, nor for areas that were empty in
+    the cache. Upcoming shows a "What's new" box by course (nicknames, hidden courses/tasks left out) with "Mark as
+    seen" (`GET /api/changes`, `POST /api/changes/seen {ids}`). Optional system notification after a sync that found
+    something (Settings → What's new, off by default, `POST /api/changes/notify`, state key `notify_changes`): Windows
+    PowerShell toast (`CREATE_NO_WINDOW`, texts in environment variables, not on a command line), `osascript` on Mac,
+    `notify-send` on Linux; run on its own thread from `Syncer.after_sync`. The toast was sent once (exit 0) but not
+    seen on screen.
+  - **Download all material for a task:** "Download all material…" on a task page opens a window with the task's files
+    (main list ticked, "Maybe related" incl. AI suggestions unticked), sizes and the total; locked and up-to-date files
+    are skipped ("updated in Canvas" files can be fetched; the old copy is kept). `GET /api/task/files?id=`,
+    `POST /api/task/download {task_id, file_ids, confirm: true}`: refuses the whole request if any id isn't in that
+    task's material (`App._task_files`, the same lists as the task page), at most 40, one file after another through
+    `Files.download`, a result per file (a failure doesn't stop the rest). The page sends one id per request (progress,
+    Stop). PLAN.md tier 5 "Offline reading" is done.
+  - 130 tests pass on 3.12 and 3.9. Tried together in the browser on a copy of the real data (a pretend moved deadline
+    in What's new, a search hit inside two real PDFs, the download window opened and cancelled).
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.
@@ -309,6 +339,5 @@ PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put o
    score is 100% by construction: check the file's date before trusting a score.
 2. (On hold) A classmate tries the first start on their own computer (and someone on a Mac), per PLAN.md 2.1's
    "Done when". Fix what they trip over.
-3. The rest of tier 5 of [PLAN.md](PLAN.md): desktop window, hand-in, offline "download all for this task",
-   another school's Canvas, a screen-reader/contrast check. Ask the user which matter most.
+3. The rest of tier 5 of [PLAN.md](PLAN.md): desktop window, hand-in, another school's Canvas, a screen-reader/contrast check. Ask the user which matter most.
    Keep PLAN.md's "Decisions the user needs to make" table up to date.

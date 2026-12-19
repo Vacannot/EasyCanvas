@@ -48,6 +48,9 @@ Things only you can do. The app works without them, but these steps aren't finis
   choose this tab in the sharing prompt, and check the screenshot looks right. Write a test description and
   press "Open on GitHub…", paste with Ctrl+V on GitHub, and check the issue looks right (you can close it
   afterwards). The built-in preview browser can't take screenshots, so this part is untried.
+- [ ] **What's new after a real sync (added 2026-12-19).** Tick Settings → What's new → notification, press Sync
+  after something changed in Canvas (a grade, an announcement), and check the box on Upcoming lists it and a
+  Windows notification appears (without any console window flashing).
 - [x] **Take a real quiz in the app (added 2026-12-19; done the same day).** Pick a practice quiz with unlimited attempts that
   shows all questions at once (the app sends one-question-at-a-time quizzes to Canvas). Press "Start an
   attempt…", answer a few questions, reload the page to check your answers are kept, then "Turn in…".
@@ -427,8 +430,8 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
   app. That likely needs a package, so ask first.
 - **Hand in work** (GOAL.md: "may come later"): upload a file to an assignment. It's a write to Canvas, so
   it needs the user's go-ahead and the same safeguards as Join/Leave.
-- **Offline reading:** "Download all material for this task" with one click (still a choice, not bulk
-  sync).
+- ~~**Offline reading:** "Download all material for this task" with one click (still a choice, not bulk
+  sync).~~ Done 2026-12-19: "Download all material…" on the task page, after a window listing the files.
 - **Other schools:** test against another Canvas (term dates and closed areas may differ; `is_finished`
   and the module fallbacks should hold up).
 - **Clean code:** **done 2026-12-18**: `web/app.js` split into `web/js/*.js` (one per area, no build step),

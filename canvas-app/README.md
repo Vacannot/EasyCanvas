@@ -10,10 +10,13 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
 - **Upcoming.** Every open task across your current courses: overdue or missing first, then the next 7
   days, later, and tasks with no due date. Above them, files Canvas has updated since you downloaded them;
   below them, the last 14 days of announcements. You can hide tasks and courses that don't apply to you
-  (only in the app, never in Canvas).
+  (only in the app, never in Canvas). At the top, **What's new since you last looked**: new grades and
+  teacher comments, new announcements, new or updated files, new tasks and moved deadlines, found by the
+  syncs; "Mark as seen" clears it. Settings → What's new can also show a notification after a sync.
 - **Task page.** The description, rubric, your hand-in, grade and teacher comments, and **material for this
   task**: the files and pages that belong to it, each with the reason it was picked (linked from the task,
-  same part of the module, matching name …).
+  same part of the module, matching name …). **Download all material…** fetches the task's files in one go,
+  for reading offline, after a window where you see and pick the files and the total size.
 - **Read in the app.** Pages, task descriptions, announcements, the syllabus, quizzes (with your results)
   and discussions (with all replies) are shown in the app, with pictures and formulas. Links between
   them stay in the app. Formulas are drawn by your browser, so they're sharp and work offline.
@@ -25,7 +28,8 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   **Delete…** on a file (or Settings → **Downloaded files**, to pick several, biggest first) moves your copy
   and its old copies to the Recycle Bin (Trash on a Mac); the file stays in the app and can be downloaded again.
 - **Search everything.** The box at the top (or press `/`) searches task descriptions, page text, file and
-  folder names, modules and announcements in all your courses at once, as you type. Arrow keys and Enter
+  folder names, modules and announcements in all your courses at once, as you type, and the text inside the
+  files you've downloaded ("Inside your files"; scanned PDFs have no text). Arrow keys and Enter
   open a result; "This course only" narrows it down.
 - **Grades.** Every task with your score, and the course total where the course shows it (Canvas's own
   number, counting only graded tasks).
