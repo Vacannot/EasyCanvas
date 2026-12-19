@@ -13,6 +13,15 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
+# The tests must never touch your real token, AI keys or data: point every path at a throwaway folder before the
+# app's modules read them (a "Forget my data" test once deleted the real AI key file this way).
+_SANDBOX = Path(tempfile.mkdtemp(prefix="canvas-app-tests-"))
+os.environ["CANVAS_TOKEN_FILE"] = str(_SANDBOX / ".canvas_token")
+os.environ["CANVAS_APP_DATA"] = str(_SANDBOX / "data")
+for _name in ("CANVAS_TOKEN", "CANVAS_AI_KEY", "CANVAS_BASE_URL"):
+    os.environ.pop(_name, None)
+os.environ["CANVAS_APP_NO_UPDATE_CHECK"] = "1"
+
 import app as app_module
 import content
 import office
@@ -1656,6 +1665,14 @@ QUIZ_QUESTIONS = [
     {"id": 7, "question_type": "essay_question", "question_text": "<p>Explain</p>"},
     {"id": 8, "question_type": "text_only_question", "question_text": "<p>Read this first</p>"},
 ]
+
+
+class SandboxTests(unittest.TestCase):
+    def test_tests_never_touch_real_files(self):
+        home = Path.home().resolve()
+        for path in (settings.TOKEN_FILE, settings.AI_KEY_FILE, settings.DATA_DIR, settings.AI_CONFIG_FILE):
+            self.assertTrue(str(Path(path).resolve()).startswith(str(_SANDBOX.resolve())), path)
+            self.assertNotEqual(Path(path).resolve().parent, home, path)
 
 
 class UpdateTests(unittest.TestCase):

@@ -69,6 +69,9 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
 
 - `cd canvas-app; python test_app.py` runs offline tests with a fake Canvas and the real server. Add tests
   for anything new.
+- `test_app.py` points `CANVAS_TOKEN_FILE` and `CANVAS_APP_DATA` at a temporary folder before importing
+  anything (2026-12-19: the "Forget my data" test had deleted the user's real `~/.canvas_ai_keys` on every run,
+  because `AI_KEY_FILE` is derived from the token path at import). Keep it that way; `SandboxTests` checks it.
 - On this machine, `python` is 3.12; `py -3.9` checks the oldest version we support.
 - In the agent sandbox, the tests' HTTP requests have to skip the proxy (`ProxyHandler({})`). A server
   started in the sandbox can't be opened in the user's browser.
