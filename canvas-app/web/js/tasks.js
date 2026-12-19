@@ -173,7 +173,7 @@ function materialPanel(t, ranked) {
                                             body: JSON.stringify({ task_id: t.id, fresh }) });
     const body = await resp.json().catch(() => ({}));
     if (body.needs_agreement) {
-      if (!confirm(`${body.note}\n\nRank this task's material with AI?`)) return;
+      if (!await ask(`Rank this task's material with AI?\n\n${body.note}`, { ok: "Rank with AI" })) return;
       rerender(await post("/api/rank", { task_id: t.id, fresh, agree: true }));
       return;
     }

@@ -83,9 +83,9 @@ function appearance() {
 function renderSettings() {
   const st = state.status || {};
   const forget = action("Forget my data…", async () => {
-    if (!confirm("Remove your saved Canvas token and everything the app has stored on this computer (cached courses, downloaded files, pictures, hidden tasks)?\n\nNothing in Canvas is changed. This can't be undone.")) return;
+    if (!await ask("Remove your saved Canvas token and everything the app has stored on this computer (cached courses, downloaded files, pictures, hidden tasks)?\n\nNothing in Canvas is changed. This can't be undone.", { ok: "Forget my data", danger: true })) return;
     const r = await post("/api/forget", { confirm: true });
-    if (r.problems.length) alert("Some things couldn't be removed:\n" + r.problems.join("\n"));
+    if (r.problems.length) await tell("Some things couldn't be removed\n\n" + r.problems.join("\n"));
     state.status = await api("/api/status");
     state.courses = []; state.tasks = []; state.announcements = []; state.updated = [];
     location.hash = "#/";
@@ -109,7 +109,7 @@ function renderSettings() {
       el("h2", {}, "Stop the app"),
       el("p", {}, "EasyCanvas keeps running after you close this window (for example when it starts at log-in). This stops it until you open it again."),
       el("p", {}, action("Quit EasyCanvas", async () => {
-        if (!confirm("Stop EasyCanvas? Open it again from the Start menu or the desktop.")) return;
+        if (!await ask("Stop EasyCanvas?\n\nOpen it again from the Start menu or the desktop.", { ok: "Quit" })) return;
         await post("/api/quit", { confirm: true });
         fill(main(), el("h1", {}, "EasyCanvas has stopped"), el("p", {}, "You can close this window."));
       }))),

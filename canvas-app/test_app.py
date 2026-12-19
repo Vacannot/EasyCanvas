@@ -1998,6 +1998,20 @@ class RenameTests(ServerBase):
         self.assertEqual(self.post("/api/rename", {"course_id": cid, "name": "x" * 81})[0], 400)
 
 
+class PageTests(unittest.TestCase):
+    def test_no_browser_popups(self):
+        """confirm()/alert()/prompt() can be switched off in the browser, which would leave the app unable to ask
+        before anything that changes Canvas or deletes files. The page uses its own ask() and tell() instead."""
+        import re
+        found = []
+        for js in sorted((Path(__file__).parent / "web" / "js").glob("*.js")):
+            for n, line in enumerate(js.read_text(encoding="utf-8").splitlines(), 1):
+                code = line.split("//", 1)[0]
+                if re.search(r"(?<![.\w])(window\.)?(confirm|alert|prompt)\s*\(", code):
+                    found.append(f"{js.name}:{n}")
+        self.assertEqual(found, [], "use ask() / tell() from core.js")
+
+
 class DeleteDownloadsTests(ServerBase):
     def test_list_and_delete(self):
         self.files.download(701)

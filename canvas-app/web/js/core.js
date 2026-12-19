@@ -179,3 +179,39 @@ async function setHidden(kind, id, hide) {
   state.hidden = await post("/api/hide", { kind, id, hidden: hide });
   route();
 }
+
+// ---------- the app's own pop-ups ----------
+// Used instead of the browser's confirm() and alert(), which a user can switch off for a site (they then
+// return false / do nothing at once, and the app couldn't ask anything). The text's first paragraph (up to a
+// blank line) is the heading, the rest the explanation.
+// ask(): resolves to true for the OK button, false for Cancel, Esc or a click outside.
+//   opts.ok: the OK button's words; opts.danger: a red OK button, and Cancel has the focus.
+function ask(text, opts = {}) {
+  return appDialog(text, opts, true);
+}
+
+// tell(): just a message with OK. Resolves when it's closed.
+function tell(text, opts = {}) {
+  return appDialog(text, opts, false);
+}
+
+function appDialog(text, { ok = "OK", danger = false } = {}, withCancel) {
+  return new Promise((resolve) => {
+    const [head, ...rest] = String(text).split(/\n\s*\n/);
+    const id = `app-dialog-${Date.now()}`;
+    const dlg = el("dialog", { class: "app-dialog", "aria-labelledby": id, role: withCancel ? "alertdialog" : "dialog" });
+    let answer = false;
+    const done = (value) => { answer = value; dlg.close(); };
+    const okButton = button(ok, () => done(true), danger ? "danger" : "primary");
+    const cancel = withCancel ? button("Cancel", () => done(false)) : null;
+    dlg.append(
+      el("h2", { id }, head),
+      ...rest.map((p) => el("p", {}, p)),
+      el("div", { class: "toolbar" }, okButton, cancel));
+    dlg.addEventListener("click", (e) => { if (e.target === dlg) done(false); });  // the backdrop
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(withCancel ? answer : undefined); });
+    document.body.append(dlg);
+    dlg.showModal();
+    (danger && cancel ? cancel : okButton).focus();
+  });
+}

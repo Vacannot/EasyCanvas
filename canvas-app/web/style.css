@@ -314,3 +314,9 @@ details.locked-files[open] > summary { margin-bottom: .4rem; }
 .downloads-table th, .downloads-table td { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 .downloads-table .num { text-align: right; }
 .downloads-table td:nth-child(2) { overflow-wrap: anywhere; }
+dialog.app-dialog { width: min(32rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); border: 1px solid var(--line);
+  border-radius: 8px; background: var(--panel); color: var(--text); padding: 1.1rem 1.3rem; }
+dialog.app-dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog.app-dialog h2 { margin: 0 0 .6rem; font-size: 1.1rem; line-height: 1.35; white-space: pre-line; }
+dialog.app-dialog p { margin: .5rem 0; white-space: pre-line; }
+dialog.app-dialog .toolbar { justify-content: flex-end; margin-top: 1rem; }

@@ -215,7 +215,7 @@ function groupCard(g, courseId) {
   const size = `${g.members_count}${g.max_membership ? ` of ${g.max_membership}` : ""} member${g.members_count === 1 ? "" : "s"}`;
   const change = async (act) => {
     const verb = act === "join" ? "Join" : "Leave";
-    if (!confirm(`${verb} “${g.name}” in Canvas?\n\nThis changes your group membership in Canvas itself, and the teachers and the group can see it.`)) return;
+    if (!await ask(`${verb} “${g.name}” in Canvas?\n\nThis changes your group membership in Canvas itself, and the teachers and the group can see it.`, { ok: verb })) return;
     await post("/api/group", { group_id: g.id, action: act, confirm: true });
     delete state.material[courseId];
     route();
@@ -412,13 +412,13 @@ function aiCourseControl(courseId) {
 // The second opt-in: let the AI read the text of files you downloaded from this course (off until you say so).
 function aiReadFilesLine(courseId, s, show) {
   const set = async (on) => {
-    if (on && !confirm("Let the AI read the files you've downloaded from this course?\n\n" +
+    if (on && !await ask("Let the AI read the files you've downloaded from this course?\n\n" +
         "When you press “Find where files belong” here, or “Rank with AI” on one of this course's tasks, the app will " +
         "also send the start of the text of each file you've downloaded from this course (PDF, Word, PowerPoint, " +
         "Excel, text and code files, and the list of what's in zip files) to the AI service you set up.\n\n" +
         "Files you haven't downloaded are never read, and nothing is downloaded for this. Course files can contain " +
         "things you'd rather not share. You can turn this off at any time.\n\n" +
-        "Before the next run you'll see exactly what will be sent.")) return;
+        "Before the next run you'll see exactly what will be sent.", { ok: "Let it read them" })) return;
     show(await post("/api/ai/course/read-files", { course_id: courseId, on, confirm: on }));
   };
   return el("p", { class: "small ai-read-files" }, s.reads_files

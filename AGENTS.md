@@ -267,6 +267,11 @@ _Last updated: 2026-12-19_
   again. `files.move_to_trash`: Windows Recycle Bin (`SHFileOperationW` with undo, via ctypes), Mac Finder (osascript),
   Linux `gio trash`; else a plain delete (the page says so). `GET /api/downloads`, `POST /api/download/delete`
   (`file_ids`, confirm: true). Tests set `CANVAS_APP_NO_TRASH=1` so they never fill the real Recycle Bin.
+- **The app's own pop-ups (2026-12-19, asked by the user):** browsers let a user switch off `confirm()`/`alert()`
+  for a site, which would leave the app unable to ask before group, quiz, AI, update, delete or forget actions. `core.js`
+  has `ask(text, {ok, danger})` (resolves true/false; Esc and a click outside are Cancel; with `danger` the OK button is
+  red and Cancel has the focus) and `tell(text)`, both a `<dialog class="app-dialog">`; the text's first paragraph is
+  the heading. `PageTests.test_no_browser_popups` fails if `confirm`/`alert`/`prompt` comes back in `web/js`.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

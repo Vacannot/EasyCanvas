@@ -49,7 +49,7 @@ async function openAttempt(q, box, isNew, s) {
     const lines = [`Start an attempt at “${q.title}” in Canvas?`, ""];
     lines.push(s.attempts_left === null ? "It counts as an attempt in Canvas." : `It uses one of your ${s.attempts_left} remaining attempts, even if you don't turn it in.`);
     if (s.time_limit) lines.push(`The ${s.time_limit}-minute timer starts now and keeps running if you leave the page.`);
-    if (!confirm(lines.join("\n"))) return;
+    if (!await ask(lines.join("\n"), { ok: "Start the attempt" })) return;
   }
   const attempt = await post("/api/quiz/start", { quiz_id: q.id, confirm: isNew });
   renderAttempt(q, attempt, box, s.time_limit);
@@ -180,8 +180,8 @@ function renderAttempt(q, attempt, box, timeLimit) {
     await save();
     if (!auto) {
       const missing = counted.filter((x) => !answered(x, readAnswer(form, x))).length;
-      const msg = `Turn in this attempt? You can't change your answers after that.${missing ? `\n\n${missing} question${missing > 1 ? "s are" : " is"} not answered.` : ""}`;
-      if (!confirm(msg)) return;
+      const msg = `Turn in this attempt?\n\nYou can't change your answers after that.${missing ? `\n\n${missing} question${missing > 1 ? "s are" : " is"} not answered.` : ""}`;
+      if (!await ask(msg, { ok: "Turn in" })) return;
     }
     finished = true;
     let r;

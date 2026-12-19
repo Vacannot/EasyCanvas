@@ -36,8 +36,8 @@ async function updateClicked() {
     try { updateInfo = await post("/api/update/check"); } catch (e) { updateInfo.error = e.message; }
     updateInfo.checking = false;
     showUpdateButton();
-    if (updateInfo.error) alert(`Couldn't check for updates: ${updateInfo.error}`);
-    else if (!updateInfo.available) alert(`You have the newest version (${versionText()}).`);
+    if (updateInfo.error) await tell(`Couldn't check for updates\n\n${updateInfo.error}`);
+    else if (!updateInfo.available) await tell(`You have the newest version\n\n${versionText()}`);
     else updateClicked();
     return;
   }
@@ -45,7 +45,7 @@ async function updateClicked() {
     ? `What's new:\n${updateInfo.notes.map((n) => `• ${n}`).join("\n")}\n\n` : "";
   const how = updateInfo.current && updateInfo.current.how === "git"
     ? "Your copy is a git clone, so the app will do a git pull." : "The app's program files are replaced; your data, token and downloaded files stay.";
-  if (!confirm(`Install the newest version from GitHub and restart the app?\n\n${notes}${how}`)) return;
+  if (!await ask(`Install the newest version from GitHub and restart the app?\n\n${notes}${how}`, { ok: "Install and restart" })) return;
   const b = document.getElementById("update-button");
   b.disabled = true;
   b.textContent = "Installing…";
@@ -54,7 +54,7 @@ async function updateClicked() {
   } catch (e) {
     b.disabled = false;
     showUpdateButton();
-    alert(`Not updated: ${e.message}`);
+    await tell(`Not updated\n\n${e.message}`);
     return;
   }
   b.textContent = "Restarting…";
@@ -64,7 +64,7 @@ async function updateClicked() {
     try { await api("/api/status"); location.reload(); return; } catch { await new Promise((r) => setTimeout(r, 1000)); }
   }
   b.textContent = "Start the app again";
-  alert("The update was installed, but the app didn't start again by itself. Start it the usual way.");
+  await tell("The update was installed, but the app didn't start again by itself\n\nStart it the usual way.");
 }
 
 // ---------- bug reports ----------

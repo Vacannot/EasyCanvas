@@ -160,10 +160,10 @@ wideEnough.addEventListener("change", () => { if (!wideEnough.matches) closeBesi
 
 // Ask, then remove downloaded copies (they go to the Recycle Bin or Trash). Resolves to true when done.
 async function deleteDownloads(ids, what) {
-  if (!confirm(`Delete ${what}?\n\nIt goes to the Recycle Bin (Trash on a Mac), and you can download it again from Canvas while the file is there.`)) return false;
+  if (!await ask(`Delete ${what}?\n\nIt goes to the Recycle Bin (Trash on a Mac), and you can download it again from Canvas while the file is there.`, { ok: "Delete", danger: true })) return false;
   const r = await post("/api/download/delete", { file_ids: ids, confirm: true });
   state.updated = (await api("/api/updated")).files;
-  if (r.problems.length) alert("Some files couldn't be deleted:\n" + r.problems.join("\n"));
-  else if (r.removed && !r.trashed) alert("Deleted. (This computer has no Recycle Bin or Trash the app could use, so they're gone for good.)");
+  if (r.problems.length) await tell("Some files couldn't be deleted\n\n" + r.problems.join("\n"));
+  else if (r.removed && !r.trashed) await tell("Deleted\n\nThis computer has no Recycle Bin or Trash the app could use, so they're gone for good.");
   return true;
 }
