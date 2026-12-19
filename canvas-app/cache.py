@@ -286,6 +286,16 @@ CREATE TABLE IF NOT EXISTS changes (    -- what syncs found changed in Canvas (c
     seen        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS changes_by_seen ON changes (seen, at);
+CREATE TABLE IF NOT EXISTS assignment_groups (  -- the teacher's groups of tasks (for required / optional)
+    id         INTEGER PRIMARY KEY,
+    course_id  INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    position   INTEGER
+);
+CREATE TABLE IF NOT EXISTS task_obligation (  -- your own required / optional / bonus, kept across syncs
+    task_id    INTEGER PRIMARY KEY,
+    label      TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS state (
     key     TEXT PRIMARY KEY,
     value   TEXT
@@ -295,7 +305,7 @@ CREATE TABLE IF NOT EXISTS state (
 
 # tables with rows per course, replaced together on each sync of the course
 COURSE_TABLES = ("tasks", "modules", "module_items", "pages", "files", "announcements", "submissions", "links",
-                 "course_info", "quizzes", "discussions", "groups")
+                 "course_info", "quizzes", "discussions", "groups", "assignment_groups")
 
 # columns added after the first version: (table, column, type), added to older cache files on start
 _NEWER_COLUMNS = (("course_sync", "sync_version", "INTEGER"), ("course_sync", "notes", "TEXT"),
@@ -364,6 +374,19 @@ def search_query(text):
     "Dugga1_2023.pdf", "övning" finds "övningar")."""
     words = re.findall(r"\w+", text.lower())[:12]
     return " ".join(f'"{w}"*' for w in words) or None
+
+
+# Required / optional / bonus (obligation.py): what a task's row needs for the rules, and your own choice
+_OBLIGATION_COLUMNS = "ag.name AS group_name, qz.quiz_type AS quiz_type, ob.label AS my_obligation "
+_OBLIGATION_JOINS = ("LEFT JOIN assignment_groups ag ON ag.id = json_extract(t.raw, '$.assignment_group_id') "
+                     "LEFT JOIN quizzes qz ON qz.id = t.quiz_id "
+                     "LEFT JOIN task_obligation ob ON ob.task_id = t.id ")
+
+
+def _with_obligation(d):
+    import obligation
+    d["obligation"] = obligation.decide(d, d.get("group_name"), d.pop("quiz_type", None), d.pop("my_obligation", None))
+    return d
 
 
 def download_version(dl):
@@ -484,8 +507,8 @@ class Cache:
     def tasks(self, course_id=None):
         query = ("SELECT t.id, t.course_id, c.name AS course_name, c.code AS course_code, t.name, t.kind, "
                  "t.due_at, t.unlock_at, t.lock_at, t.points, t.hand_in, t.status, t.late, t.score, t.grade, "
-                 "t.submitted_at, t.locked, t.quiz_id, t.discussion_id, t.html_url "
-                 "FROM tasks t JOIN named_courses c ON c.id = t.course_id")
+                 "t.submitted_at, t.locked, t.quiz_id, t.discussion_id, t.html_url, " + _OBLIGATION_COLUMNS +
+                 "FROM tasks t JOIN named_courses c ON c.id = t.course_id " + _OBLIGATION_JOINS)
         args = ()
         if course_id is not None:
             query += " WHERE t.course_id = ?"
@@ -495,11 +518,19 @@ class Cache:
             rows = db.execute(query, args).fetchall()
         out = []
         for r in rows:
-            d = dict(r)
+            d = _with_obligation(dict(r))
             d["hand_in"] = json.loads(d["hand_in"] or "[]")
             d["late"], d["locked"] = bool(d["late"]), bool(d["locked"])
             out.append(d)
         return out
+
+    def set_obligation(self, task_id, label):
+        """Your own required / optional / bonus for a task (None: back to the rules' guess). Kept across syncs."""
+        with self.connect() as db:
+            if label is None:
+                db.execute("DELETE FROM task_obligation WHERE task_id = ?", (task_id,))
+            else:
+                db.execute("INSERT OR REPLACE INTO task_obligation (task_id, label) VALUES (?, ?)", (task_id, label))
 
     def material(self, course_id):
         """A course's modules (each with its items), pages, files and announcements."""
@@ -747,10 +778,10 @@ class Cache:
         with self.connect() as db:
             row = db.execute(
                 "SELECT t.*, c.name AS course_name, c.code AS course_code, c.html_url AS course_url, "
-                "  s.raw AS submission_raw "
-                "FROM tasks t JOIN named_courses c ON c.id = t.course_id "
+                "  s.raw AS submission_raw, " + _OBLIGATION_COLUMNS +
+                "FROM tasks t JOIN named_courses c ON c.id = t.course_id " + _OBLIGATION_JOINS +
                 "LEFT JOIN submissions s ON s.assignment_id = t.id WHERE t.id = ?", (task_id,)).fetchone()
-        return dict(row) if row else None
+        return _with_obligation(dict(row)) if row else None
 
     def find_task(self, kind, item_id):
         """The task id for an assignment, quiz or discussion id, or None."""

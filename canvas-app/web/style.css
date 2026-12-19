@@ -346,3 +346,10 @@ dialog.dl-all-dialog p { white-space: normal; }
   border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); margin: .3rem 0; }
 .handin-kinds { display: flex; gap: 1.2rem; margin: .4rem 0; }
 .handin-files li { overflow-wrap: anywhere; }
+
+/* required / optional / bonus */
+.oblig { font-size: .75rem; font-weight: 500; border: 1px solid currentColor; border-radius: 99px; padding: 0 .4rem; }
+.oblig.o-required { color: var(--accent); } .oblig.o-optional { color: var(--grey); } .oblig.o-bonus { color: var(--green); }
+.oblig:not(.mine) { border-style: dashed; }
+.oblig-picker { margin: .4rem 0; font-size: .9rem; }
+.oblig-picker select { margin: 0 .3rem; }

@@ -48,6 +48,9 @@ Things only you can do. The app works without them, but these steps aren't finis
   choose this tab in the sharing prompt, and check the screenshot looks right. Write a test description and
   press "Open on GitHub…", paste with Ctrl+V on GitHub, and check the issue looks right (you can close it
   afterwards). The built-in preview browser can't take screenshots, so this part is untried.
+- [ ] **Required / optional badges (added 2026-12-19).** Look through Upcoming and your courses: are the
+  Required? / Optional? / Bonus? guesses right? Tell me the wrong ones (or patterns), so the rules in
+  `obligation.py` can be tuned. Fix single tasks yourself with "Counts as" on the task page.
 - [ ] **Hand in for real (added 2026-12-19).** On an assignment where a test hand-in does no harm (a practice
   one, or one with unlimited attempts that you'll hand in properly anyway), press **Hand in…**, add a small file
   (or text), press Hand in, and check in Canvas that it arrived with the right file and attempt number.

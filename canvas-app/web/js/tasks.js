@@ -40,6 +40,7 @@ function taskCard(t, withCourse) {
       el("div", { class: "name" }, el("a", { href: `#/task/${t.id}` }, t.name)),
       el("div", { class: "meta" },
         el("span", {}, KIND_TEXT[t.kind] || t.kind),
+        obligationBadge(t),  // obligation.js
         withCourse ? el("span", {}, t.course_code || t.course_name) : null,
         t.due_at ? el("span", { class: overdue ? "overdue" : null, title: t.due_at },
                       `due ${fmtDate(t.due_at)} (${relative(t.due_at)})`) : el("span", {}, "no due date"),
@@ -74,7 +75,8 @@ function updatedSection() {
 
 function renderUpcoming() {
   const now = Date.now(), week = now + 7 * 86400000;
-  const tasks = currentTasks();
+  const all = currentTasks();
+  const tasks = state.hideOptional ? all.filter((t) => !isOptional(t)) : all;
   const open = tasks.filter((t) => OPEN.has(t.status));
   const overdue = open.filter((t) => t.due_at && new Date(t.due_at) < now);
   const thisWeek = open.filter((t) => t.due_at && new Date(t.due_at) >= now && new Date(t.due_at) < week);
@@ -98,6 +100,7 @@ function renderUpcoming() {
   fill(main(),
     el("h1", {}, "Upcoming"),
     el("div", { class: "toolbar" }, toggle("Show handed in and graded", "showDone"),
+       hideOptionalToggle(all),
        hiddenCount ? toggle(`Show hidden tasks (${hiddenCount})`, "showHidden") : null),
     sections.length ? sections : el("p", { class: "empty" },
       firstSync() ? "Fetching your courses from Canvas for the first time. They show up here as they arrive…"
@@ -325,6 +328,7 @@ async function renderTask(id) {
       t.allowed_attempts && t.allowed_attempts > 0 ? el("span", {}, `${t.allowed_attempts} attempt${t.allowed_attempts > 1 ? "s" : ""}`) : null,
       t.unlock_at && new Date(t.unlock_at) > Date.now() ? el("span", {}, `Opens ${fmtDate(t.unlock_at)}`) : null,
       t.lock_at ? el("span", {}, `Closes ${fmtDate(t.lock_at)}`) : null),
+    obligationPicker(t),  // obligation.js
     t.locked && t.lock_explanation ? el("p", { class: "note" }, t.lock_explanation) : null,
     el("div", { class: "toolbar" },
       outLink(t.html_url, "Open in Canvas"),

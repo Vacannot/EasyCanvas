@@ -155,6 +155,7 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
         "quizzes": lister(f"courses/{course_id}/quizzes"),
         "discussions": lister(f"courses/{course_id}/discussion_topics", {"order_by": "recent_activity"}),
         "groups": lister(f"courses/{course_id}/groups"),
+        "assignment_groups": lister(f"courses/{course_id}/assignment_groups"),  # for required / optional
     })
 
     def area(name):
@@ -170,6 +171,11 @@ def fetch_course(api, course_id, base_url="", known=None, get_many=None, now=Non
     if isinstance(assignments, CanvasError):
         raise assignments  # without its tasks, the course can't be shown: keep the old copy
     out["tasks"] = [task_row(course_id, a, i) for i, a in enumerate(assignments) if is_task(a)]
+    # the teacher's groups of tasks ("Laborationer", "Övningsduggor" …): names say a lot about what's required
+    groups = lists.get("assignment_groups")
+    out["assignment_groups"] = [] if isinstance(groups, CanvasError) or not groups else [
+        {"id": g["id"], "course_id": course_id, "name": g.get("name") or "", "position": g.get("position")}
+        for g in groups if g.get("id")]
 
     try:
         subs = area("submissions")

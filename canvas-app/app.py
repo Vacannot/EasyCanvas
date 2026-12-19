@@ -31,6 +31,7 @@ import ai_files
 import changes
 import content
 import filetext
+import obligation
 import zipnames
 import office
 import relevance
@@ -486,6 +487,7 @@ class App:
         keep = ("id", "course_id", "course_name", "course_code", "name", "kind", "due_at", "unlock_at", "lock_at",
                 "points", "status", "score", "grade", "submitted_at", "html_url", "quiz_id", "discussion_id")
         out = {k: task[k] for k in keep}
+        out["obligation"], out["group_name"] = task["obligation"], task["group_name"]
         out.update(hand_in=json.loads(task["hand_in"] or "[]"), late=bool(task["late"]), locked=bool(task["locked"]),
                    allowed_attempts=raw.get("allowed_attempts"), grading_type=raw.get("grading_type"),
                    lock_explanation=content.text(raw.get("lock_explanation")) or None,
@@ -631,6 +633,17 @@ class App:
         self.cache.set_nickname(course_id, name or None)
         return HTTPStatus.OK, {"ok": True, "name": name or None}
 
+    def api_obligation(self, query, body=None):
+        """Your own required / optional / bonus for a task, only in the app (label null: back to the rules)."""
+        body = body or {}
+        task_id, label = body.get("task_id"), body.get("label")
+        if not isinstance(task_id, int) or (label is not None and label not in obligation.LABELS):
+            return HTTPStatus.BAD_REQUEST, {"error": "need task_id and label (required, optional, bonus or null)"}
+        if not self.cache.task(task_id):
+            return HTTPStatus.NOT_FOUND, {"error": "This task isn't in the app. Sync, then try again."}
+        self.cache.set_obligation(task_id, label)
+        return HTTPStatus.OK, {"ok": True, "obligation": self.cache.task(task_id)["obligation"]}
+
     def api_hide(self, query, body=None):
         body = body or {}
         kind, item_id, hide = body.get("kind"), body.get("id"), body.get("hidden", True)
@@ -648,7 +661,7 @@ class App:
            "/api/file/render": api_file_render, "/api/file/zip": api_file_zip, "/api/ai": api_ai,
            "/api/ai/models": api_ai_models, "/api/quiz/status": api_quiz_status,
            "/api/quiz/attempt": api_quiz_attempt, "/api/quiz/review": api_quiz_review, "/api/update": api_update}
-    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/download/delete": api_delete_downloads, "/api/hide": api_hide, "/api/rename": api_rename,
+    POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/download/delete": api_delete_downloads, "/api/hide": api_hide, "/api/rename": api_rename, "/api/obligation": api_obligation,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,
             "/api/rank": api_rank, "/api/quiz/start": api_quiz_start, "/api/quiz/answer": api_quiz_answer,

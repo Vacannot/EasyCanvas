@@ -322,6 +322,19 @@ _Last updated: 2026-12-19_
   `GET /api/handin?task_id=`, `POST /api/handin` (confirm: true), `POST /api/handin/remove`. The test that only
   groups/quizzes/handin may `.send(` now also covers `.upload_file(` (handin.py: 2 sends). Tried in the browser on a
   real assignment up to the confirmation (cancelled); **no real hand-in made yet**.
+- **Required / optional / bonus (2026-12-19, asked by the user; rules + your own choice, AI layer not built yet):**
+  Canvas has no such flag and Chalmers' assignment-group weights are all 0 (grades live in Ladok). The sync now also
+  fetches `courses/:id/assignment_groups` (table `assignment_groups`, per course); `obligation.py` guesses from the
+  task's name, then its group's name ("Dugga-bonus" → bonus; "Träningskopia", "Övningsduggor", practice quizzes,
+  "Ersättningsuppgift", "Omprövning", surveys → optional; "obligatorisk", "Laboration", "Labb 2", "Laborationsrapport",
+  "Närvaro", exams → required; a bare "… Lab" is not, as Chalmers Fuse workshops are named that way). Description
+  text is NOT used (required labs say "inte strikt obligatoriska" about sub-tasks). Unsure → no badge. On the user's
+  real data: 41 required, 22 optional, 2 bonus, 152 no guess. Your own choice is in `task_obligation` (kept across
+  syncs, only in the app; `POST /api/obligation {task_id, label|null}`) and always wins. Every task row from
+  `cache.tasks()`/`cache.task()` carries `obligation` ({label, reason, source: rules/you} or null). Page:
+  `web/js/obligation.js` (badge with "?" for a guess, "Counts as" menu on the task page, "Hide optional and bonus" on
+  Upcoming, remembered in localStorage). Proposed next: the AI reads the syllabus/course PM and classifies, with a
+  quote as evidence, through the existing per-course opt-in.
 - **Exam dates (looked into 2026-12-19, not built):** in the user's Canvas, calendar events have no exams (21 events:
   labs, drop-ins); Chalmers digital exams show up as their own "course" named with the date (e.g. "TMV157 0112
   Ordinarie tentamen (2026-10-29, 14:00)"); page and announcement texts mention exams, but mostly old ones (past

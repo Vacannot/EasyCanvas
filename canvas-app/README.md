@@ -17,6 +17,9 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   task**: the files and pages that belong to it, each with the reason it was picked (linked from the task,
   same part of the module, matching name …). **Download all material…** fetches the task's files in one go,
   for reading offline, after a window where you see and pick the files and the total size.
+  Tasks get a **Required / Optional / Bonus** badge where the app can tell (from the task's name and the teacher's
+  group for it, e.g. "Övningsduggor"; a "?" means it's the app's guess). Change it on the task page; Upcoming can
+  hide optional and bonus tasks.
   **Hand in…** hands in text, a link or files (the kinds and file types the assignment takes); the app checks
   with Canvas first (locked, attempts left, late) and shows exactly what goes in before anything is sent.
 - **Read in the app.** Pages, task descriptions, announcements, the syllabus, quizzes (with your results)

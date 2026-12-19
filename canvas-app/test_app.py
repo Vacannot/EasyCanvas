@@ -2201,6 +2201,73 @@ class RenameTests(ServerBase):
         self.assertEqual(self.post("/api/rename", {"course_id": cid, "name": "x" * 81})[0], 400)
 
 
+class ObligationRuleTests(unittest.TestCase):
+    """Required / optional / bonus guesses, on names like the user's real Chalmers courses."""
+
+    def label(self, name, group=None, quiz_type=None):
+        import obligation
+        g = obligation.guess({"name": name}, group, quiz_type)
+        return g and g["label"]
+
+    def test_names(self):
+        cases = {
+            "Dugga-bonus": "bonus", "Bonusuppgift 2": "bonus",
+            "Träningskopia av Dugga_1": "optional", "Practice exam": "optional", "Frivillig uppgift": "optional",
+            "Ej obligatorisk inlämning": "optional", "Inte obligatorisk: extra": "optional",
+            "Ersättningsuppgift för missad Biblioteksintro": "optional",
+            "Compensation task for missed peer review session": "optional",
+            "Omprövning av rättning / Review of grading": "optional", "Studentbarometern": "optional",
+            "Obligatorisk inlämning 1": "required", "Mandatory quiz": "required",
+            "Laboration 1": "required", "Laborationsrapport 2+3": "required", "Lab 2": "required",
+            "Närvaro Bibliotek Del 1": "required",
+            # not sure: say nothing
+            "Dugga_1": None, "Inl. uppg. 1 - filinlämning": None, "Python 1 A": None, "Project Plan": None,
+            "Textile Lab": None,  # a Chalmers Fuse workshop, not a course lab
+        }
+        for name, want in cases.items():
+            self.assertEqual(self.label(name), want, name)
+
+    def test_group_and_quiz_type(self):
+        self.assertEqual(self.label("Dugga_1", "Övningsduggor"), "optional")
+        self.assertEqual(self.label("Rapport", "Laborationsrapporter"), "required")
+        self.assertEqual(self.label("Dugga_1", "Duggor"), None)
+        self.assertEqual(self.label("Quiz 3", None, "practice_quiz"), "optional")
+        self.assertEqual(self.label("Dugga-bonus", "Laborationer"), "bonus")  # the task's own name first
+
+    def test_your_choice_wins(self):
+        import obligation
+        d = obligation.decide({"name": "Laboration 1"}, mine="optional")
+        self.assertEqual((d["label"], d["source"]), ("optional", "you"))
+        self.assertEqual(obligation.decide({"name": "Laboration 1"}, mine="nonsense")["source"], "rules")
+        self.assertIsNone(obligation.decide({"name": "Dugga_1"}))
+
+
+class ObligationTests(ServerBase):
+    def get(self, path):
+        return json.loads(self.request(path)[2])
+
+    def test_groups_synced_and_choice_kept(self):
+        self.fake.data["courses/1/assignment_groups"] = [{"id": 5, "name": "Övningsduggor", "position": 1}]
+        self.fake.data["courses/1/assignments"][0]["assignment_group_id"] = 5
+        self.syncer.run()
+        task = next(t for t in self.get("/api/tasks")["tasks"] if t["id"] == 11)
+        self.assertEqual(task["obligation"]["label"], "optional")
+        self.assertIn("Övningsduggor", task["obligation"]["reason"])
+        self.assertEqual(self.get("/api/task?id=11")["obligation"]["source"], "rules")
+
+        status, body = self.post("/api/obligation", {"task_id": 11, "label": "required"})
+        self.assertEqual((status, body["obligation"]["label"], body["obligation"]["source"]), (200, "required", "you"))
+        self.syncer.run()  # a sync replaces the tasks: your choice stays
+        self.assertEqual(self.get("/api/task?id=11")["obligation"]["source"], "you")
+        self.assertEqual(self.post("/api/obligation", {"task_id": 11, "label": None})[1]["obligation"]["source"], "rules")
+        self.assertEqual(self.fake.writes, [])  # only in the app, never in Canvas
+
+    def test_bad_requests(self):
+        self.assertEqual(self.post("/api/obligation", {"task_id": 11, "label": "maybe"})[0], 400)
+        self.assertEqual(self.post("/api/obligation", {"task_id": "11", "label": "bonus"})[0], 400)
+        self.assertEqual(self.post("/api/obligation", {"task_id": 999999, "label": "bonus"})[0], 404)
+
+
 class PageTests(unittest.TestCase):
     def test_no_browser_popups(self):
         """confirm()/alert()/prompt() can be switched off in the browser, which would leave the app unable to ask
