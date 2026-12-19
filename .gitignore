@@ -3,16 +3,26 @@
 .env.*
 !.env.example
 *.canvas_token
+.canvas_ai_keys
+*.pem
+*.key
 .canvas_token
 
 # local data: the app's cache and downloaded files
 data/
+*.sqlite3
+*.log
 
-# Python
+# Python: installed packages and build output
 __pycache__/
 *.pyc
 .venv/
 venv/
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+node_modules/
 
 # editor and OS files
 .vscode/
