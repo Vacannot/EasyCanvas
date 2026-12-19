@@ -337,6 +337,7 @@ async function renderTask(id) {
         t.discussion_view ? el("p", {}, el("a", { href: `#/discussion/${t.discussion_view}` }, "Read the discussion and its replies →")) : null,
         el("section", {}, el("h2", {}, "Description"), contentFrame(t.description, "This task has no description.")),
         rubricTable(t.rubric, t.submission.rubric),
-        yourWork(t)),
+        yourWork(t),
+        handInSection(t)),  // handin.js
       materialPanel(t)));
 }

@@ -340,3 +340,9 @@ dialog.dl-all-dialog p { white-space: normal; }
 .whats-new-head h2 { margin: .4rem 0; }
 .whats-new-course h3 { margin: .6rem 0 .2rem; font-size: .95rem; }
 .whats-new .items li { overflow-wrap: anywhere; }
+
+/* hand in */
+.handin textarea, .handin input[type=url] { width: 100%; box-sizing: border-box; font: inherit; padding: .5rem;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); margin: .3rem 0; }
+.handin-kinds { display: flex; gap: 1.2rem; margin: .4rem 0; }
+.handin-files li { overflow-wrap: anywhere; }

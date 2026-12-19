@@ -783,6 +783,26 @@ class Cache:
         with self.connect() as db:
             return {r["file_id"]: dict(r) for r in db.execute("SELECT * FROM downloads").fetchall()}
 
+    def save_handin(self, course_id, a):
+        """After handing in (handin.py): the task's status from Canvas's fresh answer, without waiting for a sync.
+        Your submission keeps its comments and rubric scores; only the hand-in fields are updated."""
+        import rows
+        with self.connect() as db:
+            old = db.execute("SELECT position FROM tasks WHERE id = ?", (a["id"],)).fetchone()
+            if not old:
+                return
+            row = rows.task_row(course_id, a, old[0])
+            cols = ("status", "late", "score", "grade", "submitted_at", "locked", "raw")
+            db.execute(f"UPDATE tasks SET {', '.join(c + ' = ?' for c in cols)} WHERE id = ?",
+                       (*[row[c] for c in cols], a["id"]))
+            sub = a.get("submission")
+            if sub:
+                prev = db.execute("SELECT raw FROM submissions WHERE assignment_id = ?", (a["id"],)).fetchone()
+                merged = json.loads(prev[0]) if prev and prev[0] else {}
+                merged.update({k: v for k, v in sub.items() if k not in ("submission_comments", "rubric_assessment")})
+                db.execute("INSERT OR REPLACE INTO submissions (assignment_id, course_id, raw) VALUES (?, ?, ?)",
+                           (a["id"], course_id, json.dumps(merged)))
+
     def delete_download(self, file_id):
         with self.connect() as db:
             db.execute("DELETE FROM downloads WHERE file_id = ?", (file_id,))

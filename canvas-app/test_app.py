@@ -4,6 +4,7 @@
 """
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -541,19 +542,22 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.fake.writes, [], "a sync never changes anything in Canvas")
 
     def test_no_other_code_sends_changes(self):
-        """Joining and leaving groups (groups.py) and taking quizzes (quizzes.py) are the only changes the app
-        may make in Canvas."""
+        """Joining and leaving groups (groups.py), taking quizzes (quizzes.py) and handing in (handin.py) are the
+        only changes the app may make in Canvas."""
         here = Path(__file__).parent
         for path in here.glob("*.py"):
-            if path.name in ("test_app.py", "groups.py", "quizzes.py"):
+            if path.name in ("test_app.py", "groups.py", "quizzes.py", "handin.py"):
                 continue
             text = path.read_text(encoding="utf-8")
             self.assertNotIn(".send(", text, f"{path.name} must not send changes to Canvas")
+            self.assertNotIn(".upload_file(", text, f"{path.name} must not upload to Canvas")
             self.assertNotIn("urlopen", text, f"{path.name} must use the Canvas client")
         sends = Path(here / "groups.py").read_text(encoding="utf-8").count(".send(")
         self.assertEqual(sends, 2, "join and leave only")
         sends = Path(here / "quizzes.py").read_text(encoding="utf-8").count(".send(")
         self.assertEqual(sends, 3, "start an attempt, save answers, turn in")
+        sends = Path(here / "handin.py").read_text(encoding="utf-8").count(".send(")
+        self.assertEqual(sends, 2, "ask for an upload address, hand in")
 
     def test_closed_external_tool(self):
         from datetime import datetime, timezone
@@ -2222,6 +2226,172 @@ class DeleteDownloadsTests(ServerBase):
         status, out = self.post("/api/download/delete", {"file_ids": [701, 999], "confirm": True})
         self.assertEqual((status, out["removed"], len(out["problems"])), (200, 1, 1))
         self.assertEqual(json.loads(self.request("/api/downloads")[2])["files"], [])
+
+
+class HandInCanvas(FakeCanvas):
+    """The fake Canvas plays the three upload steps and the hand-in itself (handin.py)."""
+    host = "canvas.example"
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.uploads = []
+
+    def send(self, method, path, data=None, json_body=None):
+        self.writes.append((method, path, data))
+        if path.endswith("/submissions/self/files"):
+            return {"upload_url": "https://uploads.example/bucket", "upload_params": {"key": "k1", "Policy": "p"}}
+        if path.endswith("/submissions"):
+            a = self.data[path.rsplit("/", 1)[0]]
+            sub = a.setdefault("submission", {})
+            sub.update(workflow_state="submitted", submitted_at="2026-12-19T12:00:00Z",
+                       attempt=(sub.get("attempt") or 0) + 1, submission_type=data["submission[submission_type]"])
+            return dict(sub)
+        raise AssertionError(f"unexpected send {method} {path}")
+
+    def upload_file(self, upload_url, params, filename, path, content_type="application/octet-stream"):
+        self.uploads.append((upload_url, dict(params), filename, Path(path).read_bytes(), content_type))
+        fid = 900 + len(self.uploads)
+        return 301, f"https://canvas.example/api/v1/files/{fid}/create_success?uuid=u", {}
+
+    def get(self, path, params=None):
+        m = re.match(r"https://canvas\.example/api/v1/files/(\d+)/create_success", path)
+        if m:
+            self.calls.append(path)
+            return {"id": int(m.group(1)), "display_name": "x"}
+        return super().get(path, params)
+
+
+class HandInTests(unittest.TestCase):
+    def setUp(self):
+        from handin import HandIn
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = Cache(Path(self.tmp.name) / "cache.sqlite3")
+        data = canvas_data()
+        a = dict(next(x for x in data["courses/1/assignments"] if x["id"] == 11))
+        a.update(allowed_extensions=["pdf", "txt"], allowed_attempts=3, submission_types=["online_upload", "online_text_entry"],
+                 submission={"workflow_state": "unsubmitted", "attempt": 0}, due_at="2099-01-01T00:00:00Z")
+        data["courses/1/assignments/11"] = a
+        self.fake = HandInCanvas(data)
+        Syncer(self.cache, lambda: self.fake, BASE).run()
+        self.data = Path(self.tmp.name) / "data"
+        self.h = HandIn(self.cache, lambda: self.fake, self.data)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def pick(self, name, body=b"%PDF-1 my report"):
+        import io
+        return self.h.add_file(11, name, io.BytesIO(body), len(body))["token"]
+
+    def test_options_come_from_canvas_now(self):
+        opt = self.h.options(11)
+        self.assertEqual((opt["kinds"], opt["extensions"], opt["attempts_left"], opt["why_not"]),
+                         (["text", "files"], ["pdf", "txt"], 3, None))
+        self.assertIn("courses/1/assignments/11", self.fake.calls, "asked live, not from the cache")
+        self.fake.data["courses/1/assignments/11"]["locked_for_user"] = True
+        self.fake.data["courses/1/assignments/11"]["lock_explanation"] = "<p>This assignment was locked Dec 1.</p>"
+        self.assertEqual(self.h.options(11)["why_not"], "This assignment was locked Dec 1.")
+
+    def test_hand_in_files(self):
+        token = self.pick("Report.pdf")
+        r = self.h.submit(11, "files", files=[token], comment="Thanks!", confirm=True)
+        self.assertEqual((r["attempt"], r["files"]), (1, ["Report.pdf"]))
+        url, params, name, body, ctype = self.fake.uploads[0]
+        self.assertEqual((url, params, name, body, ctype),
+                         ("https://uploads.example/bucket", {"key": "k1", "Policy": "p"}, "Report.pdf", b"%PDF-1 my report",
+                          "application/pdf"))
+        method, path, data = self.fake.writes[-1]
+        self.assertEqual(path, "courses/1/assignments/11/submissions")
+        self.assertEqual(data, {"submission[submission_type]": "online_upload", "submission[file_ids][]": [901],
+                                "comment[text_comment]": "Thanks!"})
+        self.assertEqual(self.fake.writes[0][2], {"name": "Report.pdf", "size": "16", "content_type": "application/pdf"})
+        self.assertEqual(self.cache.task(11)["status"], "submitted", "shown as handed in without a sync")
+        self.assertFalse(any((self.data / "handin").rglob("*.pdf")), "the temporary copy is gone")
+
+    def test_hand_in_text_and_link(self):
+        self.h.submit(11, "text", text="Line one\nline <two>\n\nSecond para", confirm=True)
+        self.assertEqual(self.fake.writes[-1][2]["submission[body]"],
+                         "<p>Line one<br>line &lt;two&gt;</p><p>Second para</p>")
+        from handin import HandInError
+        with self.assertRaises(HandInError):  # this assignment doesn't take links
+            self.h.submit(11, "url", url="https://example.org/report", confirm=True)
+
+    def test_refusals_send_nothing(self):
+        from handin import HandInError
+        with self.assertRaises(HandInError):
+            self.h.submit(11, "files", files=[self.pick("Report.pdf")], confirm=False)
+        with self.assertRaises(HandInError):  # not an allowed file type: refused before any upload
+            self.h.submit(11, "files", files=[self.pick("photo.png")], confirm=True)
+        with self.assertRaises(HandInError):
+            self.h.submit(11, "files", files=["no-such-token"], confirm=True)
+        with self.assertRaises(HandInError):
+            self.h.submit(11, "text", text="   ", confirm=True)
+        self.fake.data["courses/1/assignments/11"]["submission"]["attempt"] = 3  # all attempts used
+        with self.assertRaises(HandInError):
+            self.h.submit(11, "text", text="late idea", confirm=True)
+        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(self.fake.uploads, [])
+
+    def test_upload_confirmed_only_on_canvas(self):
+        """The upload's last step carries the token, so it's only followed when it points at Canvas itself."""
+        from handin import HandInError
+        self.fake.upload_file = lambda *a, **k: (301, "https://evil.example/steal", {})
+        with self.assertRaises(HandInError):
+            self.h.submit(11, "files", files=[self.pick("Report.pdf")], confirm=True)
+        self.assertNotIn("https://evil.example/steal", self.fake.calls)
+        self.assertFalse(any(w[1].endswith("/submissions") for w in self.fake.writes), "nothing handed in")
+
+    def test_file_names_are_made_safe(self):
+        import io
+        out = self.h.add_file(11, "..\\..\\evil:name?.pdf", io.BytesIO(b"x"), 1)
+        self.assertEqual(out["name"], "evil_name_.pdf")
+        self.assertTrue(all(str(p).startswith(str(self.data / "handin")) for p in (self.data / "handin").rglob("*")))
+
+    def test_upload_never_sends_the_token(self):
+        """canvas_api.upload_file goes to another server: no Authorization, no cookies, redirects not followed."""
+        import canvas_api
+        seen = {}
+
+        class Opener:
+            def open(self, req, timeout=None):
+                seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+                seen["body"] = b"".join(req.data)
+                return mock.MagicMock(getcode=lambda: 201, read=lambda: b'{"id": 5}', headers={},
+                                      __enter__=lambda s: s, __exit__=lambda *a: False)
+        api = canvas_api.Canvas("https://canvas.example", token="1234~secret")
+        api._opener = Opener()
+        f = Path(self.tmp.name) / "r.pdf"
+        f.write_bytes(b"PDFDATA")
+        code, loc, answer = api.upload_file("https://uploads.example/b", {"key": "k", "acl": "private"}, "r.pdf", str(f),
+                                            "application/pdf")
+        self.assertEqual((code, answer), (201, {"id": 5}))
+        self.assertNotIn("authorization", seen["headers"])
+        self.assertNotIn("cookie", seen["headers"])
+        body = seen["body"]
+        self.assertLess(body.index(b'name="key"'), body.index(b'name="acl"'))
+        self.assertLess(body.index(b'name="acl"'), body.index(b'name="file"'), "the file comes last")
+        self.assertIn(b"PDFDATA", body)
+        with self.assertRaises(ValueError):
+            api.upload_file("http://uploads.example/b", {}, "r.pdf", str(f))
+
+
+class HandInServerTests(ServerBase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        from handin import HandIn
+        cls.app.handin = HandIn(cls.cache, lambda: cls.fake, Path(cls.tmp.name) / "data")
+
+    def test_file_route(self):
+        status, _, raw = self.request("/api/handin/file?task_id=11", "POST",
+                                      {"X-Canvas-App": "1", "X-File-Name": "My%20report.pdf"}, b"hello")
+        out = json.loads(raw)
+        self.assertEqual((status, out["name"], out["size"]), (200, "My report.pdf", 5))
+        status, _, _ = self.request("/api/handin/file?task_id=11", "POST", {"X-File-Name": "a.pdf"}, b"x")
+        self.assertEqual(status, 403, "needs the X-Canvas-App header")
+        self.assertEqual(self.post("/api/handin/remove", {"token": out["token"]})[0], 200)
+        self.assertEqual(self.post("/api/handin", {"task_id": 11, "kind": "text", "text": "hi"})[0], 400, "must confirm")
+        self.assertEqual(self.fake.writes, [])
 
 
 class TaskDownloadAllTests(ServerBase):

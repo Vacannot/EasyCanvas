@@ -10,7 +10,7 @@ import mimetypes
 import re
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import office
 import settings
@@ -105,6 +105,22 @@ def make_handler(app):
                 self._send(HTTPStatus.FORBIDDEN, {"error": "missing X-Canvas-App header"})
                 return
             length = int(self.headers.get("Content-Length") or 0)
+            url = urlparse(self.path)
+            if url.path == "/api/handin/file":  # a file to hand in: raw bytes, streamed to handin.py, not JSON
+                name = unquote(self.headers.get("X-File-Name") or "")
+                task_id = _int(parse_qs(url.query), "task_id")
+                if task_id is None:
+                    self._send(HTTPStatus.BAD_REQUEST, {"error": "need task_id"})
+                    return
+                try:
+                    status, out = app.api_handin_file(task_id, name, self.rfile, length)
+                except Exception as e:
+                    log.exception("hand-in file failed")
+                    status, out = HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"{type(e).__name__}: {e}"}
+                if status != HTTPStatus.OK:
+                    self.close_connection = True  # the rest of a refused file may still be on its way
+                self._send(status, out)
+                return
             if length > MAX_BODY:
                 self._send(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "request too large"})
                 return

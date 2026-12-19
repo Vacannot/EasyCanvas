@@ -48,6 +48,9 @@ Things only you can do. The app works without them, but these steps aren't finis
   choose this tab in the sharing prompt, and check the screenshot looks right. Write a test description and
   press "Open on GitHub…", paste with Ctrl+V on GitHub, and check the issue looks right (you can close it
   afterwards). The built-in preview browser can't take screenshots, so this part is untried.
+- [ ] **Hand in for real (added 2026-12-19).** On an assignment where a test hand-in does no harm (a practice
+  one, or one with unlimited attempts that you'll hand in properly anyway), press **Hand in…**, add a small file
+  (or text), press Hand in, and check in Canvas that it arrived with the right file and attempt number.
 - [ ] **What's new after a real sync (added 2026-12-19).** Tick Settings → What's new → notification, press Sync
   after something changed in Canvas (a grade, an announcement), and check the box on Upcoming lists it and a
   Windows notification appears (without any console window flashing).
@@ -428,8 +431,9 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
   network, which needs a deliberate "allow my other devices" setting (the server only answers 127.0.0.1).
 - **Desktop app:** a small window around the page (for example a webview launcher) so it feels like an
   app. That likely needs a package, so ask first.
-- **Hand in work** (GOAL.md: "may come later"): upload a file to an assignment. It's a write to Canvas, so
-  it needs the user's go-ahead and the same safeguards as Join/Leave.
+- ~~**Hand in work** (GOAL.md: "may come later"): upload a file to an assignment. It's a write to Canvas, so
+  it needs the user's go-ahead and the same safeguards as Join/Leave.~~ Done 2026-12-19 (`handin.py`: text, link
+  or files, after a confirmation). Not yet tried for real (in "Waiting on you").
 - ~~**Offline reading:** "Download all material for this task" with one click (still a choice, not bulk
   sync).~~ Done 2026-12-19: "Download all material…" on the task page, after a window listing the files.
 - **Other schools:** test against another Canvas (term dates and closed areas may differ; `is_finished`

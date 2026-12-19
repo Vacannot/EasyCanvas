@@ -239,6 +239,54 @@ class Canvas:
             raise CanvasError(code, _clean(url), _detail(text))
         return _parse(text.encode()) if text.strip() else {}
 
+    def upload_file(self, upload_url, params, filename, path, content_type="application/octet-stream"):
+        """Step 2 of Canvas's file upload: a multipart POST of `params` (exactly as Canvas gave them) and then the
+        file, to the upload address Canvas handed out. That address is often another server, so the token and
+        cookies are NEVER sent here (Canvas's docs: the access token is not sent with this request), and a
+        redirect is not followed: the caller confirms it (with the token, only on Canvas itself).
+        Returns (status, Location header or None, parsed JSON answer or {}). Sent once, never retried."""
+        if urlparse(upload_url).scheme != "https":
+            raise ValueError("files are only uploaded over https")
+        boundary = "----canvas-app-" + os.urandom(12).hex()
+
+        def part(name, extra=""):
+            return (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"{extra}\r\n").encode()
+        head = b"".join(part(k) + b"\r\n" + str(v).encode() + b"\r\n" for k, v in params.items())
+        safe = filename.replace('"', "'").replace("\r", " ").replace("\n", " ")
+        head += part("file", f'; filename="{safe}"') + f"Content-Type: {content_type}\r\n\r\n".encode()
+        tail = f"\r\n--{boundary}--\r\n".encode()
+        size = os.path.getsize(path)
+
+        def body():  # the file is streamed, never read into memory whole
+            yield head
+            with open(path, "rb") as f:
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    yield chunk
+            yield tail
+        headers = {"User-Agent": "canvas-course-downloader/1.0", "Accept": "application/json",
+                   "Content-Type": f"multipart/form-data; boundary={boundary}",
+                   "Content-Length": str(len(head) + size + len(tail))}
+        req = urllib.request.Request(upload_url, data=body(), headers=headers, method="POST")
+        try:
+            resp = self._opener.open(req, timeout=max(self.timeout, 600))
+        except urllib.error.HTTPError as e:
+            resp = e
+        except (urllib.error.URLError, OSError) as e:
+            raise CanvasError("network error", _clean(upload_url), str(e)) from None
+        with resp:
+            code, text = resp.getcode(), resp.read().decode("utf-8", "replace")
+            location = resp.headers.get("Location")
+        if code >= 400:
+            raise CanvasError(code, _clean(upload_url), _detail(text))
+        try:
+            parsed = _parse(text.encode()) if text.strip() else {}
+        except ValueError:
+            parsed = {}
+        return code, (urljoin(upload_url, location) if location else None), parsed
+
     def get(self, path, params=None):
         url = self.url(path)
         if params:

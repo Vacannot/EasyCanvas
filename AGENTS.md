@@ -46,8 +46,9 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
   decides. When they fetch the new version, the old copy is kept next to it, renamed `<name> (old <date>)`
   (decided 2026-12-18).
 - **Read-only in Canvas**, except joining and leaving groups (`groups.py`) and taking classic quizzes
-  (`quizzes.py`: start an attempt, save answers, turn in; allowed by the user on 2026-12-19). Both ask before
-  any change that uses an attempt or changes membership. Handing in assignments might come later.
+  (`quizzes.py`: start an attempt, save answers, turn in; allowed by the user on 2026-12-19), and handing in
+  assignments (`handin.py`: text, a link or files; allowed by the user on 2026-12-19). All ask before any change
+  that uses an attempt, hands something in or changes membership.
 - **Scope:** everything students use. Not the inbox, the calendar view, or teacher/admin features.
   Groups and people pages are in.
 - **AI is optional.** Relevance is decided by rules first, with AI ranking as an extra. The AI could be an
@@ -307,6 +308,26 @@ _Last updated: 2026-12-19_
     Stop). PLAN.md tier 5 "Offline reading" is done.
   - 130 tests pass on 3.12 and 3.9. Tried together in the browser on a copy of the real data (a pretend moved deadline
     in What's new, a search hit inside two real PDFs, the download window opened and cancelled).
+- **Handing in (2026-12-19, asked by the user):** `handin.py`, a "Hand in" section on assignment task pages that take
+  text (`online_text_entry`), a link (`online_url`) or files (`online_upload`). Pressing "Hand in…" asks Canvas for the
+  assignment live (`include[]=submission&include[]=can_submit`): allowed kinds, `allowed_extensions`, attempts left,
+  locked (with Canvas's explanation), late, group assignment; `submit()` asks again just before sending and refuses
+  anything Canvas would refuse. Picked files go raw to `POST /api/handin/file?task_id=` (special-cased in `server.py`,
+  name in `X-File-Name`, up to 500 MB, 10 per hand-in) into `data/handin/<token>/` (made-safe names; emptied on start,
+  after handing in, on Remove/Cancel, after a day). Files use Canvas's three steps: `POST …/submissions/self/files`
+  (with the token) → `canvas_api.upload_file` (multipart, file last, streamed; **never the token or cookies**, https
+  only, no redirects followed) → confirm the `Location` with `api.get` **only if it is on the Canvas host**. Then
+  `POST …/submissions` (`submission[submission_type]`, `[body]` as escaped `<p>` HTML, `[url]`, `[file_ids][]`,
+  optional `comment[text_comment]`), and `cache.save_handin` updates the task's status/submission without a sync.
+  `GET /api/handin?task_id=`, `POST /api/handin` (confirm: true), `POST /api/handin/remove`. The test that only
+  groups/quizzes/handin may `.send(` now also covers `.upload_file(` (handin.py: 2 sends). Tried in the browser on a
+  real assignment up to the confirmation (cancelled); **no real hand-in made yet**.
+- **Exam dates (looked into 2026-12-19, not built):** in the user's Canvas, calendar events have no exams (21 events:
+  labs, drop-ins); Chalmers digital exams show up as their own "course" named with the date (e.g. "TMV157 0112
+  Ordinarie tentamen (2026-10-29, 14:00)"); page and announcement texts mention exams, but mostly old ones (past
+  papers "Tentamen 2020-06-03"). Proposed: exam "courses" (reliable), a rules scan of syllabus/announcements for future
+  dates near exam words shown as "possible exam date" with its source, the AI as an optional check, and adding an
+  exam date by hand. Chalmers' own exam schedule (outside Canvas) not looked into yet.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

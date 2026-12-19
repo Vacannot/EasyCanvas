@@ -17,6 +17,8 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   task**: the files and pages that belong to it, each with the reason it was picked (linked from the task,
   same part of the module, matching name …). **Download all material…** fetches the task's files in one go,
   for reading offline, after a window where you see and pick the files and the total size.
+  **Hand in…** hands in text, a link or files (the kinds and file types the assignment takes); the app checks
+  with Canvas first (locked, attempts left, late) and shows exactly what goes in before anything is sent.
 - **Read in the app.** Pages, task descriptions, announcements, the syllabus, quizzes (with your results)
   and discussions (with all replies) are shown in the app, with pictures and formulas. Links between
   them stay in the app. Formulas are drawn by your browser, so they're sharp and work offline.

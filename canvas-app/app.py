@@ -38,6 +38,7 @@ import settings
 from cache import Cache
 from files import FileError, Files, view_kind
 from groups import GroupError, Groups
+from handin import HandIn, HandInError
 from quizzes import QuizError, Quizzes
 from updates import UpdateError, Updater
 from server import _int, make_server
@@ -49,9 +50,11 @@ log = logging.getLogger("canvas-app")
 
 
 class App:
-    def __init__(self, cache, syncer, port, files=None, base_url=None, groups=None, quizzes=None, updater=None):
+    def __init__(self, cache, syncer, port, files=None, base_url=None, groups=None, quizzes=None, updater=None,
+                 handin=None):
         self.cache, self.syncer, self.port = cache, syncer, port
         self.files = files
+        self.handin = handin
         self.groups = groups
         self.quizzes = quizzes
         self.updater = updater
@@ -748,6 +751,51 @@ class App:
     GET["/api/task/files"] = api_task_files
     POST["/api/task/download"] = api_task_download
 
+    # ---------- handing in (handin.py) ----------
+    def _handin_call(self, run):
+        if not self.handin:
+            return HTTPStatus.BAD_REQUEST, {"error": "handing in is not available"}
+        try:
+            return HTTPStatus.OK, run()
+        except HandInError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+        except settings.SignInError:
+            return HTTPStatus.UNAUTHORIZED, {"error": "Canvas did not accept your token: make a new one and save it."}
+        except settings.CanvasError as e:
+            return HTTPStatus.BAD_GATEWAY, {"error": f"Canvas refused: {e}. Nothing more was sent; check the task "
+                                                     "in Canvas."}
+
+    def api_handin_options(self, query, body=None):
+        """What this assignment takes, asked from Canvas now (GET ?task_id=)."""
+        return self._handin_call(lambda: self.handin.options(_int(query, "task_id") or -1))
+
+    def api_handin_file(self, task_id, name, stream, length):
+        """A file you picked, sent raw by the page (server.py streams it here)."""
+        return self._handin_call(lambda: self.handin.add_file(task_id, name, stream, length))
+
+    def api_handin_remove(self, query, body=None):
+        token = (body or {}).get("token")
+        if not isinstance(token, str):
+            return HTTPStatus.BAD_REQUEST, {"error": "need token"}
+        return self._handin_call(lambda: self.handin.remove_file(token) or {"ok": True})
+
+    def api_handin(self, query, body=None):
+        """Hand in: {task_id, kind: text|url|files, text, url, files: [tokens], comment, confirm: true}."""
+        body = body or {}
+        task_id, files = body.get("task_id"), body.get("files") or []
+        if not isinstance(task_id, int) or not isinstance(files, list) or not all(isinstance(t, str) for t in files):
+            return HTTPStatus.BAD_REQUEST, {"error": "need task_id (and files as a list of tokens)"}
+        if body.get("confirm") is not True:
+            return HTTPStatus.BAD_REQUEST, {"error": "need confirm: true"}
+        out = self._handin_call(lambda: self.handin.submit(
+            task_id, body.get("kind"), text=body.get("text"), url=body.get("url"), files=files,
+            comment=body.get("comment"), confirm=True))
+        return out
+
+    GET["/api/handin"] = api_handin_options
+    POST["/api/handin"] = api_handin
+    POST["/api/handin/remove"] = api_handin_remove
+
 
 def already_running(port):
     """Is this app already answering on the port? (Then a second start just opens the page.)"""
@@ -782,7 +830,8 @@ def main(argv=None):
                                                        name="notify", daemon=True).start()
     files = Files(cache, settings.canvas, settings.DATA_DIR)
     app = App(cache, syncer, args.port, files, settings.BASE_URL, Groups(cache, settings.canvas),
-              Quizzes(cache, settings.canvas, None), Updater())
+              Quizzes(cache, settings.canvas, None), Updater(),
+              HandIn(cache, settings.canvas, settings.DATA_DIR))
     url = f"http://127.0.0.1:{args.port}/"
     try:
         server = make_server(app)
