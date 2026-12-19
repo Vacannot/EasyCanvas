@@ -37,7 +37,7 @@ Things only you can do. The app works without them, but these steps aren't finis
 - [ ] **Join and leave a group (3.2).** None of your current courses has a group you can sign up for
   yourself (they're all "teachers choose"). When one does, open the course's Groups tab, press Join…,
   check in Canvas that you're in, then Leave… and check again. (The app asks before each change.)
-- [ ] **Take a real quiz in the app (added 2026-12-19).** Pick a practice quiz with unlimited attempts that
+- [x] **Take a real quiz in the app (added 2026-12-19; done the same day).** Pick a practice quiz with unlimited attempts that
   shows all questions at once (the app sends one-question-at-a-time quizzes to Canvas). Press "Start an
   attempt…", answer a few questions, reload the page to check your answers are kept, then "Turn in…".
   Check the attempt and score in Canvas. Tell me which question kinds looked wrong.

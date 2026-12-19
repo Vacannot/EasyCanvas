@@ -75,6 +75,13 @@ CREATE TABLE IF NOT EXISTS module_items (
     locked        INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS module_items_by_course ON module_items (course_id);
+CREATE TABLE IF NOT EXISTS quiz_reviews (
+    quiz_id     INTEGER NOT NULL,       -- kept across syncs (Canvas doesn't give finished attempts' answers back)
+    attempt     INTEGER NOT NULL,
+    review      TEXT NOT NULL,          -- JSON: {"questions": [...], "source"}: your answers, right/wrong, points
+    saved_at    REAL NOT NULL,
+    PRIMARY KEY (quiz_id, attempt)
+);
 CREATE TABLE IF NOT EXISTS ai_answers (
     key         TEXT PRIMARY KEY,       -- hash of the settings, the question and the candidate list
     answer      TEXT NOT NULL,          -- JSON: {"ranking": [[id, score, reason]], "model"}
@@ -607,6 +614,20 @@ class Cache:
         """After you turn in a quiz in the app: your attempts, as Canvas now has them."""
         with self.connect() as db:
             db.execute("UPDATE quizzes SET results = ?, results_at = ? WHERE id = ?", (json.dumps(results), when, quiz_id))
+
+    def quiz_review(self, quiz_id, attempt):
+        with self.connect() as db:
+            row = db.execute("SELECT review FROM quiz_reviews WHERE quiz_id = ? AND attempt = ?", (quiz_id, attempt)).fetchone()
+        return json.loads(row["review"]) if row else None
+
+    def quiz_review_attempts(self, quiz_id):
+        with self.connect() as db:
+            return [r["attempt"] for r in db.execute("SELECT attempt FROM quiz_reviews WHERE quiz_id = ?", (quiz_id,))]
+
+    def save_quiz_review(self, quiz_id, attempt, review, when):
+        with self.connect() as db:
+            db.execute("INSERT OR REPLACE INTO quiz_reviews (quiz_id, attempt, review, saved_at) VALUES (?, ?, ?, ?)",
+                       (quiz_id, attempt, json.dumps(review), when))
 
     def quiz_for_task(self, assignment_id):
         with self.connect() as db:

@@ -1437,6 +1437,9 @@ class FakeQuizCanvas(FakeCanvas):
     def get(self, path, params=None):
         if path == "quiz_submissions/900/questions":
             self.calls.append(path)
+            if any(x.get("id") == 900 and x["workflow_state"] == "complete" for x in self._subs()):
+                # like real Canvas: a finished attempt says right/wrong but no longer gives your answers
+                return {"quiz_submission_questions": [dict(q, answer=None, correct=q["id"] == 1) for q in QUIZ_QUESTIONS]}
             return {"quiz_submission_questions": [dict(q, answer=self.saved.get(q["id"])) for q in QUIZ_QUESTIONS]}
         if path == "courses/1/quizzes/41/submissions/900/time":
             self.calls.append(path)
@@ -1542,6 +1545,15 @@ class QuizTests(unittest.TestCase):
         r = self.quizzes.turn_in(41, confirm=True)
         self.assertEqual((r["score"], r["points"]), (3, 5))
         self.assertEqual(self.cache.quiz(41)["results"].count('"attempt": 3'), 1, "results updated in the app")
+        # your answers were kept at turn-in, and Canvas's right/wrong added
+        review = self.quizzes.review(41, 3)
+        by_id = {q["id"]: q for q in review["questions"]}
+        self.assertEqual(review["source"], "app")
+        self.assertEqual((by_id[1]["answer"], by_id[1]["correct"]), (11, True))
+        self.assertEqual((by_id[3]["answer"], by_id[3]["correct"]), ({"color1": "red"}, False))
+        self.assertNotIn("weight", json.dumps(review))
+        self.assertNotIn(FakeQuizCanvas.TOKEN, json.dumps(review))
+        self.assertEqual(self.app.api_quiz_review({"id": ["41"], "attempt": ["3"]})[0], 200)
         with self.assertRaises(QuizError):
             self.quizzes.answer(41, [{"id": 1, "answer": 12}])  # finished: nothing open
 
@@ -1558,6 +1570,33 @@ class QuizTests(unittest.TestCase):
         self.assertIn("upload", why_not_here({"question_types": ["file_upload_question"]}))
         self.assertIn("locked", why_not_here({"locked_for_user": True, "lock_explanation": "<p>This quiz is locked until May</p>"}))
         self.assertIsNone(why_not_here({"question_types": ["essay_question"]}))
+
+    def test_review_from_canvas_history(self):
+        """An attempt taken in Canvas: your answers and points from the graded quiz's submission history."""
+        self.fake.data["courses/1/quizzes/42/submissions"] = {"quiz_submissions": [
+            {"id": 950, "attempt": 1, "workflow_state": "complete"}]}
+        self.fake.data["quiz_submissions/950/questions"] = CanvasError(401, "x", "Cannot receive one question at a time")
+        self.fake.data["courses/1/assignments/11/submissions/self"] = {"submission_history": [
+            {"attempt": 1, "submission_data": [
+                {"question_id": 7, "correct": "partial", "points": 0.5, "answer_21": "1", "answer_22": "0"}]}]}
+        review = self.quizzes.review(42, 1)
+        q = review["questions"][0]
+        self.assertEqual((q["id"], q["correct"], q["earned"], q["html"]), (7, "partial", 0.5, ""))
+        self.assertEqual(self.cache.quiz_review(42, 1)["source"], "canvas", "kept for next time")
+        from quizzes import QuizError, _from_submission_data
+        with self.assertRaises(QuizError):
+            self.quizzes.review(42, 2)  # Canvas has nothing for it
+        shapes = [
+            ("multiple_choice_question", {"answer_id": "11"}, 11),
+            ("multiple_answers_question", {"answer_21": "1", "answer_22": "0"}, [21]),
+            ("fill_in_multiple_blanks_question", {"answer_for_color1": "red"}, {"color1": "red"}),
+            ("multiple_dropdowns_question", {"answer_id_for_sky": "41"}, {"sky": 41}),
+            ("matching_question", {"answer_51": "501", "answer_52": ""}, [{"answer_id": 51, "match_id": 501}]),
+            ("essay_question", {"text": "<p>Because</p>"}, "<p>Because</p>"),
+        ]
+        for kind, data, want in shapes:
+            self.assertEqual(_from_submission_data({"type": kind}, data), want, kind)
+        self.assertEqual(self.fake.writes, [], "looking back changes nothing")
 
     def test_api_needs_confirmation(self):
         status, body = self.app.api_quiz_start({}, {"quiz_id": 41})

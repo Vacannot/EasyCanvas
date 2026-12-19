@@ -133,13 +133,18 @@ function renderQuizzesTab(m) {
 
 function quizResults(q) {
   if (!q.results.length) return el("p", { class: "empty" }, "You haven't taken this quiz (as of the last sync).");
-  return el("table", { class: "grades-table" },
-    el("thead", {}, el("tr", {}, el("th", {}, "Attempt"), el("th", {}, "Finished"), el("th", { class: "num" }, "Score"))),
+  const review = el("div", { class: "quiz-review-slot" });
+  const finished = (r) => r.attempt && (r.workflow_state === "complete" || r.workflow_state === "pending_review");
+  const table = el("table", { class: "grades-table" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Attempt"), el("th", {}, "Finished"), el("th", { class: "num" }, "Score"),
+      el("th", {}, el("span", { class: "visually-hidden" }, "Answers")))),
     el("tbody", {}, q.results.map((r) => el("tr", {},
       el("td", {}, r.attempt ?? "–"),
       el("td", { class: "muted" }, r.finished_at ? fmtDate(r.finished_at) : r.workflow_state === "untaken" ? "not finished" : "–"),
       el("td", { class: "num" }, r.score !== null && r.score !== undefined
-        ? `${num(r.score)}${q.points ? ` / ${num(q.points)}` : ""}` : "–")))));
+        ? `${num(r.score)}${q.points ? ` / ${num(q.points)}` : ""}` : "–"),
+      el("td", {}, finished(r) ? button("See answers", () => renderReview(q, r.attempt, review)) : null)))));
+  return el("div", {}, scrollBox("Your results", table), review);
 }
 
 async function renderQuiz(id) {

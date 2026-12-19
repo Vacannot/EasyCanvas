@@ -266,3 +266,13 @@ label.choice iframe.content { flex: 1; }
 .quiz-text { width: min(30rem, 100%); } .quiz-number { width: 12rem; } .quiz-essay { width: 100%; }
 .blanks, .matching { display: grid; gap: .4rem; margin-top: .4rem; }
 .match-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(8rem, 16rem); gap: .8rem; align-items: center; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.quiz-review { margin-top: 1rem; }
+.quiz-review > h3 { margin: 0 0 .3rem; }
+fieldset.question.right { border-color: var(--green); }
+fieldset.question.wrong { border-color: var(--red); }
+fieldset.question.partial { border-color: var(--amber); }
+.verdict { margin-left: .6rem; font-size: .8rem; font-weight: 600; padding: 0 .45rem; border-radius: 999px; border: 1px solid currentColor; }
+.verdict.right { color: var(--green); } .verdict.wrong { color: var(--red); } .verdict.partial { color: var(--amber); }
+fieldset.reviewed label.choice { cursor: default; }
+fieldset.reviewed input:disabled, fieldset.reviewed select:disabled, fieldset.reviewed textarea:disabled { opacity: 1; color: var(--text); }

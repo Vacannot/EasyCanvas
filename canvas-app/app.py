@@ -231,6 +231,9 @@ class App:
     def api_quiz_attempt(self, query, body=None):
         return self._quiz_call(lambda: self.quizzes.attempt(_int(query, "id") or -1))
 
+    def api_quiz_review(self, query, body=None):
+        return self._quiz_call(lambda: self.quizzes.review(_int(query, "id") or -1, _int(query, "attempt") or -1))
+
     def api_quiz_start(self, query, body=None):
         body = body or {}
         if not isinstance(body.get("quiz_id"), int):
@@ -528,7 +531,7 @@ class App:
            "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people,
            "/api/file/render": api_file_render, "/api/file/zip": api_file_zip, "/api/ai": api_ai,
            "/api/ai/models": api_ai_models, "/api/quiz/status": api_quiz_status,
-           "/api/quiz/attempt": api_quiz_attempt}
+           "/api/quiz/attempt": api_quiz_attempt, "/api/quiz/review": api_quiz_review}
     POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,

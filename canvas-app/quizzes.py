@@ -198,6 +198,12 @@ class Quizzes:
             raise QuizError("Turning in needs your confirmation.")
         state = self._state(quiz_id)
         api = self.make_api()
+        # Canvas doesn't hand back your answers once an attempt is finished, so keep them now
+        try:
+            snapshot = [self._question(q) for q in self._raw_questions(api, state["id"])]
+        except CanvasError as e:
+            log.warning("quiz %s: couldn't keep the answers: %s", quiz_id, e)
+            snapshot = None
         path = f"courses/{state['course_id']}/quizzes/{quiz_id}/submissions/{state['id']}/complete"
         try:
             sub = _first(api.send("POST", path, {"attempt": state["attempt"], "validation_token": state["token"]})) or {}
@@ -206,9 +212,85 @@ class Quizzes:
         finally:
             self.forget(quiz_id)
         self.refresh_results(quiz_id, api)
-        return {"score": sub.get("score"), "kept_score": sub.get("kept_score"),
+        if snapshot is not None:
+            self._save_review(quiz_id, state["attempt"], snapshot, "app", api, state["id"])
+        return {"attempt": state["attempt"], "score": sub.get("score"), "kept_score": sub.get("kept_score"),
                 "points": sub.get("quiz_points_possible"), "workflow_state": sub.get("workflow_state"),
                 "result_url": sub.get("result_url")}
+
+    # ---------- looking back at a finished attempt ----------
+    def _raw_questions(self, api, submission_id):
+        return api.get(f"quiz_submissions/{submission_id}/questions",
+                       {"include[]": ["quiz_question"]}).get("quiz_submission_questions") or []
+
+    def _verdicts(self, api, row, attempt, submission_id):
+        """{question id: {"correct", "points", "answer"}} from what Canvas tells a student about a finished
+        attempt: right/wrong for the latest attempt's questions, and for graded quizzes the submission history
+        (every attempt: your answers, right/wrong and points; no question texts)."""
+        out = {}
+        if submission_id:
+            try:
+                for q in self._raw_questions(api, submission_id):
+                    out[q["id"]] = {"correct": q.get("correct"), "item": q}
+            except CanvasError as e:
+                log.info("quiz %s: finished questions not shown: %s", row["id"], e)
+        if row.get("assignment_id"):
+            try:
+                sub = api.get(f"courses/{row['course_id']}/assignments/{row['assignment_id']}/submissions/self",
+                              {"include[]": ["submission_history"]})
+                for h in sub.get("submission_history") or []:
+                    if h.get("attempt") == attempt:
+                        for d in h.get("submission_data") or []:
+                            v = out.setdefault(d.get("question_id"), {})
+                            v.update(correct=d.get("correct"), points=d.get("points"), data=d)
+            except CanvasError as e:
+                log.info("quiz %s: submission history not shown: %s", row["id"], e)
+        return out
+
+    def _save_review(self, quiz_id, attempt, questions, source, api, submission_id):
+        row = self._quiz(quiz_id)
+        verdicts = self._verdicts(api, row, attempt, submission_id)
+        for q in questions:
+            v = verdicts.get(q["id"]) or {}
+            q["correct"], q["earned"] = v.get("correct"), v.get("points")
+        review = {"questions": questions, "source": source}
+        self.cache.save_quiz_review(quiz_id, attempt, review, time.time())
+        return review
+
+    def review(self, quiz_id, attempt):
+        """Your answers in a finished attempt, with right/wrong and points where Canvas tells. Attempts taken in
+        the app were kept when turned in; others are put together from what Canvas still gives."""
+        row = self._quiz(quiz_id)
+        kept = self.cache.quiz_review(quiz_id, attempt)
+        if kept and kept.get("source") == "app":
+            return dict(kept, attempt=attempt)
+        api = self.make_api()
+        try:
+            subs = api.get(f"courses/{row['course_id']}/quizzes/{quiz_id}/submissions").get("quiz_submissions") or []
+        except CanvasError as e:
+            if kept:
+                return dict(kept, attempt=attempt)
+            raise self._canvas_error(e, "load the attempt") from None
+        latest = max(subs, key=lambda s: s.get("attempt") or 0) if subs else None
+        if latest and latest.get("attempt") == attempt and latest.get("workflow_state") == "untaken":
+            raise QuizError("This attempt isn't finished yet.")
+        submission_id = latest["id"] if latest and latest.get("attempt") == attempt else None
+        verdicts = self._verdicts(api, row, attempt, submission_id)
+        if not verdicts:
+            if kept:
+                return dict(kept, attempt=attempt)
+            raise QuizError("Canvas doesn't show the answers for this attempt. Look in Canvas instead.")
+        questions = []
+        for qid, v in verdicts.items():
+            q = self._question(v["item"]) if v.get("item") else {
+                "id": qid, "type": "", "name": "", "html": "", "points": None, "answerable": False}
+            if v.get("data") is not None:
+                q["answer"] = _from_submission_data(q, v["data"])
+            q["correct"], q["earned"] = v.get("correct"), v.get("points")
+            questions.append(q)
+        review = {"questions": questions, "source": "canvas"}
+        self.cache.save_quiz_review(quiz_id, attempt, review, time.time())
+        return dict(review, attempt=attempt)
 
     def forget(self, quiz_id):
         with self._lock:
@@ -260,6 +342,32 @@ class Quizzes:
             else:
                 out["blanks"] = [{"id": b} for b in blanks]
         return out
+
+
+def _from_submission_data(q, d):
+    """Your answer from Canvas's submission history, in the same shapes the page uses for taking the quiz."""
+    kind = q.get("type")
+    if kind in ("multiple_choice_question", "true_false_question"):
+        return _num(d.get("answer_id"))
+    if kind == "multiple_answers_question":
+        return [_num(k[7:]) for k, v in d.items() if k.startswith("answer_") and str(v) == "1"]
+    if kind == "fill_in_multiple_blanks_question":
+        return {k[len("answer_for_"):]: v for k, v in d.items() if k.startswith("answer_for_")}
+    if kind == "multiple_dropdowns_question":
+        return {k[len("answer_id_for_"):]: _num(v) for k, v in d.items() if k.startswith("answer_id_for_")}
+    if kind == "matching_question":
+        return [{"answer_id": _num(k[7:]), "match_id": _num(v)} for k, v in d.items()
+                if k.startswith("answer_") and v not in (None, "")]
+    if kind in ("short_answer_question", "essay_question", "numerical_question", "calculated_question"):
+        return d.get("text") or None
+    return None
+
+
+def _num(x):
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return x
 
 
 def json_list(text):

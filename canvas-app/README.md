@@ -41,6 +41,8 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   again costs nothing; if the AI fails, the rules' list stays.
 - **Taking quizzes.** Classic quizzes that show all questions at once can be taken in the app: start an
   attempt, answer (saved in Canvas as you go, with a timer if the quiz has one), turn in, see your score.
+  **See answers** on any finished attempt shows your answers with right/wrong and points, as far as Canvas
+  tells apps (it never gives the correct answers).
   Quizzes that need Canvas itself (one question at a time, lockdown browser, access code) say so and link there.
 - **Groups and people.** Your groups with their members, and the groups you could join. **Join** and
   **Leave** change your groups in Canvas, and the app asks you first. The people list is

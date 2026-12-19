@@ -195,10 +195,12 @@ function renderAttempt(q, attempt, box, timeLimit) {
     }
     const score = r.score !== null && r.score !== undefined
       ? `Your score: ${num(r.score)}${r.points ? ` / ${num(r.points)}` : ""}.` : "Canvas will show the score when the quiz allows it.";
+    const reviewSlot = el("div");
     fill(box, el("h2", {}, "Turned in"),
       el("p", {}, auto ? "Time ran out, so your saved answers were turned in. " : "", score),
-      r.result_url ? el("p", {}, outLink(r.result_url, "See your answers in Canvas")) : null,
-      el("p", {}, button("Back to the quiz", () => route())));
+      el("p", { class: "toolbar" }, button("See your answers", () => renderReview(q, r.attempt, reviewSlot), "primary"),
+        button("Back to the quiz", () => route())),
+      reviewSlot);
   };
 
   questions.forEach((question, i) => {
@@ -230,4 +232,60 @@ function renderAttempt(q, attempt, box, timeLimit) {
     tick();
   }
   form.querySelector("input, textarea, select")?.focus({ preventScroll: true });
+}
+
+// ---------- looking back at a finished attempt ----------
+const VERDICT = { true: ["right", "Right"], false: ["wrong", "Wrong"], partial: ["partial", "Partly right"] };
+
+async function renderReview(q, attempt, into) {
+  fill(into, el("p", { class: "muted" }, `Loading attempt ${attempt}…`));
+  let r;
+  try { r = await api(`/api/quiz/review?id=${q.id}&attempt=${attempt}`); } catch (e) {
+    fill(into, el("p", { class: "error" }, e.message, " ", outLink(q.html_url, "Open in Canvas")));
+    return;
+  }
+  const qs = r.questions;
+  const known = (x) => x.correct !== null && x.correct !== undefined;
+  const right = qs.filter((x) => x.correct === true).length;
+  const notes = [];
+  if (qs.some(known)) notes.push(`${right} of ${qs.filter(known).length} right.`);
+  const noTexts = qs.every((x) => !x.html);
+  const noAnswers = r.source === "canvas" && !qs.some((x) => answered(x, x.answer));
+  if (noAnswers && !noTexts)
+    notes.push("The app keeps your answers only for attempts turned in from it (since 19 Dec), and Canvas doesn't give them back, only whether each was right.");
+  if (noTexts) notes.push("Canvas doesn't give the questions of this quiz to apps, only your points for each.");
+  else if (qs.some((x) => !x.html)) notes.push("Canvas didn't give the text of some questions.");
+  notes.push("Canvas doesn't share the correct answers with apps; Canvas itself shows them if the quiz allows it.");
+  fill(into,
+    el("div", { class: "quiz-review" },
+      el("h3", {}, `Attempt ${attempt}: your answers`),
+      el("p", { class: "muted" }, notes.join(" "), " ", outLink(q.html_url, "Open in Canvas")),
+      noTexts ? scrollBox(`Attempt ${attempt}`, el("table", { class: "grades-table" },
+        el("thead", {}, el("tr", {}, el("th", {}, "Question"), el("th", {}, "Result"), el("th", { class: "num" }, "Points"))),
+        el("tbody", {}, qs.map((x, i) => {
+          const [cls, text] = VERDICT[String(x.correct)] || [];
+          return el("tr", {}, el("td", {}, `Question ${i + 1}`),
+            el("td", {}, text ? el("span", { class: `verdict ${cls}` }, text) : "–"),
+            el("td", { class: "num" }, x.earned !== null && x.earned !== undefined ? num(x.earned) : "–"));
+        }))))
+        : qs.map((question, i) => reviewQuestion(question, i, noAnswers)),
+      el("p", {}, button("Close", () => fill(into)))));
+  into.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function reviewQuestion(question, i, noAnswers) {
+  const [cls, text] = VERDICT[String(question.correct)] || [];
+  const pts = question.earned !== null && question.earned !== undefined
+    ? `${num(question.earned)}${question.points ? ` / ${num(question.points)}` : ""} pt` : question.points ? `${num(question.points)} pt` : null;
+  const controls = question.html || question.choices || question.blanks ? questionControls(question) : null;
+  if (controls) controls.querySelectorAll("input, select, textarea").forEach((x) => { x.disabled = true; });
+  const plain = question.type && !controls && answered(question, question.answer)
+    ? el("p", {}, "Your answer: ", el("strong", {}, String(question.answer))) : null;
+  return el("fieldset", { class: `question reviewed ${cls || ""}` },
+    el("legend", {}, `Question ${i + 1}`, pts ? el("span", { class: "muted" }, ` · ${pts}`) : null,
+      text ? el("span", { class: `verdict ${cls}` }, text) : null),
+    question.html ? contentFrame(question.html, "") : el("p", { class: "muted" }, "(Canvas doesn't give this question's text.)"),
+    controls, plain,
+    !noAnswers && question.type && question.type !== "text_only_question" && !answered(question, question.answer)
+      ? el("p", { class: "muted" }, "No answer recorded.") : null);
 }

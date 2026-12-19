@@ -187,7 +187,13 @@ _Last updated: 2026-12-18_
   `/api/quiz/status|attempt` (GET) and `/api/quiz/start|answer|turn-in` (POST, confirm: true for start and turn
   in), `web/js/quiz.js` (form per question type, autosave, timer, confirm dialogs). `canvas_api.send` got a
   `json_body` option. Also fixed: short Canvas texts no longer get a 150 px frame. 80 tests pass on 3.12 and 3.9.
-  Not yet tried on a real quiz (in PLAN.md's "Waiting on you").
+  Tried by the user on a real practice quiz (works).
+- **Quiz answers in the app (2026-12-19):** "See answers" on each finished attempt (`/api/quiz/review`). At turn-in the
+  app keeps the questions and your answers (table `quiz_reviews`, kept across syncs), because Canvas gives a finished
+  attempt's questions with `correct` but `answer: null`. Attempts not turned in from the app are rebuilt from what
+  Canvas still gives: the latest attempt's questions with right/wrong, and for graded quizzes the submission history
+  (`assignments/:id/submissions/self?include[]=submission_history` → `submission_data`: your answers, points and
+  right/wrong per question for every attempt, but no texts). Canvas never gives students' apps the correct answers.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.
