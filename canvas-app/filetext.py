@@ -1,4 +1,5 @@
-"""Plain text from a downloaded file, for the AI (only when the user lets the AI read a course's files).
+"""Plain text from a downloaded file, for the AI (only when the user lets the AI read a course's files) and for
+searching inside your downloads (filesearch.py).
 
 PDF (pdftext.py), Word / PowerPoint / Excel (office.py, then the same text conversion as Canvas pages), plain
 text and code, and for zip files the list of what's inside. Everything is read from the copy the user already
@@ -59,9 +60,10 @@ def _read(path, name, limit):
     return ""
 
 
-def text(path, name, limit=4000):
+def text(path, name, limit=4000, remember=True):
     """The file's text, squeezed to single spaces and cut to `limit` characters ("" when there's none or it
-    can't be read: a scanned PDF, a damaged or password-protected file)."""
+    can't be read: a scanned PDF, a damaged or password-protected file). remember=False: not kept in memory
+    (for the long texts the search index reads once)."""
     try:
         st = os.stat(path)
     except OSError:
@@ -75,6 +77,8 @@ def text(path, name, limit=4000):
     except (pdftext.PDFError, office.OfficeError, zipfile.BadZipFile, OSError, ValueError, KeyError,
             RecursionError, RuntimeError):
         out = ""
+    if not remember:
+        return out
     with _lock:
         if len(_memo) > 2000:
             _memo.clear()

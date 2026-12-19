@@ -264,6 +264,16 @@ CREATE TABLE IF NOT EXISTS course_nicknames (  -- your own short names for cours
     course_id  INTEGER PRIMARY KEY,
     name       TEXT NOT NULL
 );
+-- search inside files: the text of your downloads (filesearch.py). Not a course table, so a sync never wipes it.
+CREATE VIRTUAL TABLE IF NOT EXISTS file_search USING fts5(
+    body,                                   -- rowid = the file's id
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TABLE IF NOT EXISTS file_search_done (  -- which version of each download file_search has read
+    file_id  INTEGER PRIMARY KEY,
+    version  TEXT NOT NULL,                 -- see download_version
+    chars    INTEGER NOT NULL               -- how much text it had (0: none we can read)
+);
 CREATE TABLE IF NOT EXISTS state (
     key     TEXT PRIMARY KEY,
     value   TEXT
@@ -342,6 +352,11 @@ def search_query(text):
     "Dugga1_2023.pdf", "övning" finds "övningar")."""
     words = re.findall(r"\w+", text.lower())[:12]
     return " ".join(f'"{w}"*' for w in words) or None
+
+
+def download_version(dl):
+    """Which copy of a download this is (a new version or a fresh download changes it), for file_search_done."""
+    return f"{dl['path']}|{dl['size']}|{dl['fetched_at']}"
 
 
 # Marks around matching words in titles and snippets (the page turns them into highlights, as text)
@@ -560,7 +575,45 @@ class Cache:
                 rows = db.execute(sql, params).fetchall()
             except sqlite3.OperationalError:  # a query FTS5 can't read: nothing found
                 return []
-        return [dict(r) for r in rows]
+        return [dict(r) for r in rows] + self.search_files(query, course_id)
+
+    # ---------- search inside files (filesearch.py fills it) ----------
+    def search_files(self, query, course_id=None, limit=15):
+        """Downloads whose text matches an FTS5 query (from search_query), best first: kind "filetext"."""
+        sql = ("SELECT 'filetext' AS kind, d.course_id, CAST(d.file_id AS TEXT) AS ref, NULL AS url, "
+               "  c.name AS course_name, c.code AS course_code, c.finished, d.name AS title, "
+               "  snippet(file_search, 0, ?, ?, '…', 16) AS snippet, '' AS place "
+               "FROM file_search s JOIN downloads d ON d.file_id = s.rowid JOIN named_courses c ON c.id = d.course_id "
+               "WHERE file_search MATCH ? " + ("AND d.course_id = ? " if course_id else "") +
+               "ORDER BY c.finished, bm25(file_search) LIMIT ?")
+        params = (HIT_START, HIT_END, query, *((course_id,) if course_id else ()), limit)
+        with self.connect() as db:
+            try:
+                return [dict(r) for r in db.execute(sql, params).fetchall()]
+            except sqlite3.OperationalError:
+                return []
+
+    def file_text_todo(self):
+        """Downloads whose current version isn't in file_search yet (and forgets text of downloads that are gone)."""
+        with self.connect() as db:
+            db.execute("DELETE FROM file_search WHERE rowid NOT IN (SELECT file_id FROM downloads)")
+            db.execute("DELETE FROM file_search_done WHERE file_id NOT IN (SELECT file_id FROM downloads)")
+            done = {r[0]: r[1] for r in db.execute("SELECT file_id, version FROM file_search_done")}
+            rows = [dict(r) for r in db.execute("SELECT * FROM downloads ORDER BY fetched_at DESC")]
+        return [r for r in rows if done.get(r["file_id"]) != download_version(r)]
+
+    def save_file_text(self, file_id, version, text):
+        """Store a download's text for searching, unless the download changed or went away meanwhile."""
+        with self.connect() as db:
+            row = db.execute("SELECT * FROM downloads WHERE file_id = ?", (file_id,)).fetchone()
+            if not row or download_version(dict(row)) != version:
+                return False
+            db.execute("DELETE FROM file_search WHERE rowid = ?", (file_id,))
+            if text:
+                db.execute("INSERT INTO file_search (rowid, body) VALUES (?, ?)", (file_id, text))
+            db.execute("INSERT OR REPLACE INTO file_search_done (file_id, version, chars) VALUES (?, ?, ?)",
+                       (file_id, version, len(text)))
+        return True
 
     def course_names(self):
         """{course id: short name} (the course code when there is one), for sync progress."""
@@ -720,6 +773,8 @@ class Cache:
     def delete_download(self, file_id):
         with self.connect() as db:
             db.execute("DELETE FROM downloads WHERE file_id = ?", (file_id,))
+            db.execute("DELETE FROM file_search WHERE rowid = ?", (file_id,))  # its text isn't found any more
+            db.execute("DELETE FROM file_search_done WHERE file_id = ?", (file_id,))
 
     def save_download(self, row):
         with self.connect() as db:

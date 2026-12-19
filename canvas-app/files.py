@@ -20,6 +20,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from canvas_util import safe_name
+from filesearch import FileIndex
 from settings import CanvasError
 
 MAX_PICTURE = 20 * 1024 * 1024
@@ -113,6 +114,7 @@ class Files:
         self.cache, self.make_api, self.data_dir = cache, make_api, Path(data_dir)
         self._lock = threading.Lock()  # one download at a time: simple, and kind to Canvas
         self._sources, self._sources_lock = {}, threading.Lock()  # see remember_source
+        self.text_index = FileIndex(cache, self)  # search inside your downloads
 
     # ---------- paths ----------
     def _abs(self, rel):
@@ -172,6 +174,7 @@ class Files:
                 "updated_at": meta.get("updated_at"), "modified_at": meta.get("modified_at"),
                 "fetched_at": time.time(), "old_copies": json.dumps(old_copies),
             })
+        self.text_index.kick()  # its text becomes searchable (read in the background)
         return self.cache.file(file_id)
 
     def _keep_old(self, path, old):
