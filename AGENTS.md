@@ -333,8 +333,19 @@ _Last updated: 2026-12-19_
   syncs, only in the app; `POST /api/obligation {task_id, label|null}`) and always wins. Every task row from
   `cache.tasks()`/`cache.task()` carries `obligation` ({label, reason, source: rules/you} or null). Page:
   `web/js/obligation.js` (badge with "?" for a guess, "Counts as" menu on the task page, "Hide optional and bonus" on
-  Upcoming, remembered in localStorage). Proposed next: the AI reads the syllabus/course PM and classifies, with a
-  quote as evidence, through the existing per-course opt-in.
+  Upcoming, remembered in localStorage).
+- **AI layer for required / optional (2026-12-19):** `ai_obligation.py`. On a course in the AI opt-in list, the AI box
+  has "Find which tasks are required" (own agreement key `obligation|…|v1`, preview via `aiPreviewDialog(…, {url, send})`).
+  It sends only the *sentences about requirements* (regex `KEY`: obligatori, mandatory, bonus, godkänd, måste,
+  examination … plus the sentence before and after; over-long "sentences" such as timetables cut to 400 chars around
+  the match; 5,000 chars per source, 14,000 in all) from the syllabus, pages titled like a course PM (`PM_TITLE`), and,
+  only with "read files" on, downloaded files named like one; plus the task list (name, kind, group, points or
+  pass/fail). The AI answers `{task, label, quote}`; an answer is **kept only if the quote is in the text sent**
+  (normalised, `parse`). Stored in `ai_obligation` (kept across syncs, removed by Stop). Order: your choice → AI (with
+  its quote, shown on the task page) → name rules. On the user's real syllabi the excerpts carry the deciding sentences
+  (EMI084 "nio obligatoriska inlämningsuppgifter, en frivillig dugga"; TMV157 "måste redovisa alla laborationer",
+  duggor "inte obligatoriska men kan ge upp till 5 bonuspoäng"). Tried in the browser with a stand-in AI service on
+  127.0.0.1; **not yet run against a real AI**.
 - **Exam dates (looked into 2026-12-19, not built):** in the user's Canvas, calendar events have no exams (21 events:
   labs, drop-ins); Chalmers digital exams show up as their own "course" named with the date (e.g. "TMV157 0112
   Ordinarie tentamen (2026-10-29, 14:00)"); page and announcement texts mention exams, but mostly old ones (past

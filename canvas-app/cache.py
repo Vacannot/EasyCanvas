@@ -296,6 +296,15 @@ CREATE TABLE IF NOT EXISTS task_obligation (  -- your own required / optional / 
     task_id    INTEGER PRIMARY KEY,
     label      TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ai_obligation (    -- the AI's required / optional / bonus (ai_obligation.py), kept across syncs
+    task_id    INTEGER PRIMARY KEY,
+    course_id  INTEGER NOT NULL,
+    label      TEXT NOT NULL,
+    quote      TEXT NOT NULL,                 -- the course text's own words it went by
+    sources    TEXT,                          -- what was read ("Syllabus, Page “Kurs-PM”")
+    model      TEXT,
+    created_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS state (
     key     TEXT PRIMARY KEY,
     value   TEXT
@@ -377,15 +386,24 @@ def search_query(text):
 
 
 # Required / optional / bonus (obligation.py): what a task's row needs for the rules, and your own choice
-_OBLIGATION_COLUMNS = "ag.name AS group_name, qz.quiz_type AS quiz_type, ob.label AS my_obligation "
+_OBLIGATION_COLUMNS = ("ag.name AS group_name, qz.quiz_type AS quiz_type, ob.label AS my_obligation, "
+                       "json_extract(t.raw, '$.grading_type') AS grading_type, "
+                       "ao.label AS ai_label, ao.quote AS ai_quote, ao.sources AS ai_sources ")
 _OBLIGATION_JOINS = ("LEFT JOIN assignment_groups ag ON ag.id = json_extract(t.raw, '$.assignment_group_id') "
                      "LEFT JOIN quizzes qz ON qz.id = t.quiz_id "
-                     "LEFT JOIN task_obligation ob ON ob.task_id = t.id ")
+                     "LEFT JOIN task_obligation ob ON ob.task_id = t.id "
+                     "LEFT JOIN ai_obligation ao ON ao.task_id = t.id ")
 
 
 def _with_obligation(d):
     import obligation
-    d["obligation"] = obligation.decide(d, d.get("group_name"), d.pop("quiz_type", None), d.pop("my_obligation", None))
+    found = None
+    if d.get("ai_label"):
+        found = {"label": d["ai_label"], "quote": d["ai_quote"], "sources": d["ai_sources"]}
+    for k in ("ai_label", "ai_quote", "ai_sources"):
+        d.pop(k, None)
+    d["obligation"] = obligation.decide(d, d.get("group_name"), d.pop("quiz_type", None), d.pop("my_obligation", None),
+                                        found)
     return d
 
 
@@ -947,6 +965,26 @@ class Cache:
     def remove_ai_link(self, task_id, file_id):
         with self.connect() as db:
             db.execute("UPDATE ai_links SET removed = 1 WHERE task_id = ? AND file_id = ?", (task_id, file_id))
+
+    # ---------- the AI's required / optional / bonus (ai_obligation.py) ----------
+    def save_ai_obligation(self, course_id, found, model, sources):
+        """Replace a course's AI labels with [(task id, label, quote)]."""
+        now = time.time()
+        with self.connect() as db:
+            db.execute("DELETE FROM ai_obligation WHERE course_id = ?", (course_id,))
+            db.executemany("INSERT OR REPLACE INTO ai_obligation (task_id, course_id, label, quote, sources, model, created_at) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)", [(t, course_id, lb, q, sources, model, now) for t, lb, q in found])
+
+    def clear_ai_obligation(self, course_id):
+        with self.connect() as db:
+            db.execute("DELETE FROM ai_obligation WHERE course_id = ?", (course_id,))
+
+    def pages_with_titles(self, course_id, pattern):
+        """[(title, body HTML)] of a course's pages whose title matches a regex (those with text only)."""
+        with self.connect() as db:
+            rows = db.execute("SELECT title, body FROM pages WHERE course_id = ? AND body IS NOT NULL AND body != '' "
+                              "ORDER BY title", (course_id,)).fetchall()
+        return [(r["title"], r["body"]) for r in rows if pattern.search(r["title"] or "")]
 
     def page_bodies(self, course_id, urls):
         """{page url: body HTML} for some pages of a course."""

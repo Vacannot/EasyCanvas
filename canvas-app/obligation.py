@@ -65,9 +65,14 @@ def guess(task, group_name=None, quiz_type=None):
     return None
 
 
-def decide(task, group_name=None, quiz_type=None, mine=None):
-    """The badge to show: your own choice if you made one, else the rules' guess. Adds "source": you / rules."""
+def decide(task, group_name=None, quiz_type=None, mine=None, ai=None):
+    """The badge to show: your own choice if you made one, else the AI's (which quotes the course's own text), else
+    the rules' guess. Adds "source": you / ai / rules. ai: {"label", "quote", "sources"} from ai_obligation.py."""
     if mine in LABELS:
         return {"label": mine, "reason": "You set this.", "source": "you"}
+    if ai and ai.get("label") in LABELS:
+        where = f" ({ai['sources']})" if ai.get("sources") else ""
+        return {"label": ai["label"], "reason": f"The AI read the course's texts{where}: “{ai['quote']}”",
+                "quote": ai["quote"], "source": "ai"}
     g = guess(task, group_name, quiz_type)
     return dict(g, source="rules") if g else None

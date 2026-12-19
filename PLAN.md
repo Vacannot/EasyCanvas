@@ -50,7 +50,8 @@ Things only you can do. The app works without them, but these steps aren't finis
   afterwards). The built-in preview browser can't take screenshots, so this part is untried.
 - [ ] **Required / optional badges (added 2026-12-19).** Look through Upcoming and your courses: are the
   Required? / Optional? / Bonus? guesses right? Tell me the wrong ones (or patterns), so the rules in
-  `obligation.py` can be tuned. Fix single tasks yourself with "Counts as" on the task page.
+  `obligation.py` can be tuned. Fix single tasks yourself with "Counts as" on the task page. Once your AI key is set
+  up again: on one course, press **Find which tasks are required** and check the labels and quotes it gives.
 - [ ] **Hand in for real (added 2026-12-19).** On an assignment where a test hand-in does no harm (a practice
   one, or one with unlimited attempts that you'll hand in properly anyway), press **Hand in…**, add a small file
   (or text), press Hand in, and check in Canvas that it arrived with the right file and attempt number.

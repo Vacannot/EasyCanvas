@@ -2268,6 +2268,118 @@ class ObligationTests(ServerBase):
         self.assertEqual(self.post("/api/obligation", {"task_id": 999999, "label": "bonus"})[0], 404)
 
 
+class AIObligationUnitTests(unittest.TestCase):
+    def test_excerpts_keep_requirement_sentences(self):
+        import ai_obligation
+        text = ("Välkommen till kursen. Föreläsningar ges på tisdagar. Dessutom finns nio obligatoriska "
+                "inlämningsuppgifter, en frivillig dugga, och ett antal quiz. Boken heter Kretsanalys. "
+                "Lunch serveras i Kårhuset. Kaffe finns också.\n" + "12 3 5 7 " * 100 + "bonus 9 9 " + "4 4 " * 100)
+        out = ai_obligation.excerpts(text)
+        self.assertIn("nio obligatoriska inlämningsuppgifter, en frivillig dugga", out)
+        self.assertIn("Föreläsningar ges på tisdagar.", out)  # the sentence before, for context
+        self.assertNotIn("Lunch", out)
+        self.assertIn("bonus", out)
+        self.assertLess(len(out), 900)  # a timetable with no full stops is cut to the words around the match
+
+    def test_quotes_must_be_in_the_text(self):
+        import ai_obligation
+        sent = "Man måste redovisa alla laborationer för att bli godkänd. Duggorna ger bonuspoäng."
+        reply = json.dumps({"tasks": [
+            {"task": "t1", "label": "required", "quote": "måste  redovisa alla laborationer"},
+            {"task": "t2", "label": "bonus", "quote": "Duggorna ger bonuspoäng"},
+            {"task": "t3", "label": "optional", "quote": "Övningarna är frivilliga"},  # not in the text: made up
+            {"task": "t9", "label": "required", "quote": "måste redovisa alla laborationer"},  # unknown task
+            {"task": "t2", "label": "required", "quote": "måste redovisa alla laborationer"},  # second answer for t2
+            {"task": "t1", "label": "maybe", "quote": "Duggorna ger bonuspoäng"}]})
+        got = ai_obligation.parse(reply, {"t1": 11, "t2": 12, "t3": 13}, sent)
+        self.assertEqual([(t, lb) for t, lb, _ in got], [(11, "required"), (12, "bonus")])
+
+
+class AIObligationTests(ServerBase):
+    """The AI reads the course's own texts to label tasks (ai_obligation.py), only on opted-in courses."""
+    KEY = AITests.KEY
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.ai = FakeAI()
+        with cls.cache.connect() as db:  # another course, which must never reach the AI
+            db.execute("INSERT INTO tasks (id, course_id, name, kind, status) VALUES (2101, 2, 'Secret physics lab', "
+                       "'assignment', 'todo')")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ai.close()
+        super().tearDownClass()
+
+    def setUp(self):
+        AICourseTests.setUp(self)
+        with self.cache.connect() as db:
+            db.execute("DELETE FROM ai_obligation")
+            db.execute("DELETE FROM task_obligation")
+            db.execute("UPDATE course_info SET syllabus = ? WHERE course_id = 1",
+                       ("<p>Kursens upplägg. Inlämningsuppgifterna är obligatoriska och måste vara godkända. "
+                        "Boken heter Linjär algebra. Lunch serveras i Kårhuset.</p>",))
+
+    def tearDown(self):
+        AITests.tearDown(self)
+
+    def setup_fake(self):
+        return AITests.setup_fake(self)
+
+    def run_ai(self, **extra):
+        return self.post("/api/ai/obligation/run", {"course_id": 1, **extra})
+
+    def test_only_opted_in_courses(self):
+        self.setup_fake()
+        self.assertEqual(self.run_ai(agree=True)[0], 409)
+        self.assertEqual(self.request("/api/ai/obligation/preview?id=1")[0], 409)
+        self.assertFalse([r for r in self.ai.requests if r[0] == "POST"])
+
+    def test_preview_agree_run_and_order(self):
+        self.setup_fake()
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        status, body = self.run_ai()
+        self.assertEqual((status, body.get("needs_agreement")), (409, True))
+        self.assertFalse([r for r in self.ai.requests if r[0] == "POST"])  # nothing sent before you agree
+        p = json.loads(self.request("/api/ai/obligation/preview?id=1")[2])
+        self.assertIn("Inlämningsuppgifterna är obligatoriska", p["prompts"][0])
+        self.assertIn("Hand-in 1", p["prompts"][0])
+        self.assertNotIn("Lunch", p["prompts"][0])
+        self.assertNotIn("Secret physics", p["prompts"][0])  # another course
+
+        tid = next(k for k, v in [(line.split(" | ")[0], line) for line in p["prompts"][0].splitlines()]
+                   if "Hand-in 1" in v)
+        self.ai.reply = json.dumps({"tasks": [{"task": tid, "label": "required",
+                                               "quote": "Inlämningsuppgifterna är obligatoriska"}]})
+        status, body = self.run_ai(agree=True)
+        self.assertEqual((status, body["run"]["tasks"], body["run"]["sources"]), (200, 1, ["Syllabus"]), body)
+        self.assertNotIn(self.KEY.encode(), json.dumps(body).encode())
+        o = json.loads(self.request("/api/task?id=11")[2])["obligation"]
+        self.assertEqual((o["label"], o["source"], o["quote"]), ("required", "ai", "Inlämningsuppgifterna är obligatoriska"))
+
+        self.post("/api/obligation", {"task_id": 11, "label": "optional"})  # your choice wins
+        self.assertEqual(json.loads(self.request("/api/task?id=11")[2])["obligation"]["source"], "you")
+        self.post("/api/obligation", {"task_id": 11, "label": None})
+        self.syncer.run()  # kept across syncs
+        self.assertEqual(json.loads(self.request("/api/task?id=11")[2])["obligation"]["source"], "ai")
+        self.post("/api/ai/course", {"course_id": 1, "on": False})  # Stop: the AI's labels go
+        self.assertNotEqual(json.loads(self.request("/api/task?id=11")[2])["obligation"] and
+                            json.loads(self.request("/api/task?id=11")[2])["obligation"]["source"], "ai")
+        self.assertEqual(self.fake.writes, [])
+
+    def test_nothing_to_read(self):
+        self.setup_fake()
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        with self.cache.connect() as db:
+            db.execute("UPDATE course_info SET syllabus = '<p>Välkommen!</p>' WHERE course_id = 1")
+            db.execute("UPDATE pages SET title = 'Week 1' WHERE course_id = 1")
+        status, body = self.run_ai(agree=True)
+        self.assertEqual(status, 409)
+        self.assertIn("don't say anything about what's required", body["error"])
+        self.assertFalse([r for r in self.ai.requests if r[0] == "POST" and r[1].endswith("completions")])
+
+
 class PageTests(unittest.TestCase):
     def test_no_browser_popups(self):
         """confirm()/alert()/prompt() can be switched off in the browser, which would leave the app unable to ask

@@ -19,7 +19,8 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   for reading offline, after a window where you see and pick the files and the total size.
   Tasks get a **Required / Optional / Bonus** badge where the app can tell (from the task's name and the teacher's
   group for it, e.g. "Övningsduggor"; a "?" means it's the app's guess). Change it on the task page; Upcoming can
-  hide optional and bonus tasks.
+  hide optional and bonus tasks. On a course the AI works on, **Find which tasks are required** lets it read the
+  syllabus and course PM; each label then shows the course's own words it went by.
   **Hand in…** hands in text, a link or files (the kinds and file types the assignment takes); the app checks
   with Canvas first (locked, attempts left, late) and shows exactly what goes in before anything is sent.
 - **Read in the app.** Pages, task descriptions, announcements, the syllabus, quizzes (with your results)

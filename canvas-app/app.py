@@ -28,6 +28,7 @@ from urllib.parse import quote
 
 import ai
 import ai_files
+import ai_obligation
 import changes
 import content
 import filetext
@@ -669,6 +670,8 @@ class App:
             "/api/update/install": api_update_install, "/api/quit": api_quit}
     GET.update(ai_files.GET)    # the per-course AI work (ai_files.py)
     POST.update(ai_files.POST)
+    GET.update(ai_obligation.GET)    # the AI's required / optional / bonus (ai_obligation.py)
+    POST.update(ai_obligation.POST)
     GET.update(changes.GET)     # what's new since you last looked (changes.py)
     POST.update(changes.POST)
 

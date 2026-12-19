@@ -403,6 +403,7 @@ function aiCourseControl(courseId) {
            : el("span", { class: "muted" }, "Not run yet. "),
       action(last ? "Look again" : "Find where files belong", () => aiCourseRun(courseId, show, refresh, box, !!(last && last.more), !!last)),
       action("Stop", async () => show(await post("/api/ai/course", { course_id: courseId, on: false })), "link"),
+      aiObligationLine(courseId),  // obligation.js
       aiReadFilesLine(courseId, s, show));
   };
   refresh();
@@ -452,13 +453,14 @@ async function aiCourseRun(courseId, show, refresh, box, more, fresh) {
 }
 
 // Shows exactly what will be sent; resolves to { more } when the user agrees, or null.
-function aiPreviewDialog(courseId, more) {
+// opts (for other AI runs on a course): { url: preview address, send: button text } — then without the checkbox.
+function aiPreviewDialog(courseId, more, opts = {}) {
   return new Promise((resolve) => {
     const note = el("p", {});
     const text = el("pre", { class: "ai-preview-text", tabindex: "0" }, "Loading…");
     const load = async () => {
       try {
-        const p = await api(`/api/ai/course/preview?id=${courseId}&more=${box.checked ? 1 : 0}`);
+        const p = await api(opts.url || `/api/ai/course/preview?id=${courseId}&more=${box.checked ? 1 : 0}`);
         note.textContent = p.note;
         text.textContent = [`Instructions to the AI:\n${p.system}`,
           ...p.prompts.map((t, i) => (p.prompts.length > 1 ? `Question ${i + 1} of ${p.prompts.length}:\n` : "Question:\n") + t)].join("\n\n");
@@ -470,10 +472,10 @@ function aiPreviewDialog(courseId, more) {
     const dlg = el("dialog", { class: "ai-preview", "aria-label": "What will be sent to the AI" },
       el("h2", {}, "What will be sent to the AI"),
       note,
-      el("label", {}, box, " Also send the first lines of each task's description (helps the AI, but sends more)"),
+      opts.url ? null : el("label", {}, box, " Also send the first lines of each task's description (helps the AI, but sends more)"),
       text,
       el("div", { class: "toolbar" },
-        button("Send and find where files belong", () => { dlg.close(); resolve({ more: box.checked }); }),
+        button(opts.send || "Send and find where files belong", () => { dlg.close(); resolve({ more: box.checked }); }),
         button("Cancel", () => { dlg.close(); resolve(null); }, "link")));
     dlg.addEventListener("cancel", () => resolve(null));
     dlg.addEventListener("close", () => dlg.remove());

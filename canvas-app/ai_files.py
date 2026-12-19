@@ -459,6 +459,7 @@ def api_opt_in(app, query, body=None):
     set_opted_in(course_id, on)
     if not on:
         set_reads_files(course_id, False)  # turning the AI on again later starts without file reading
+        app.cache.clear_ai_obligation(course_id)  # its required / optional labels go too (ai_obligation.py)
     return HTTPStatus.OK, status(app.cache, course_id)
 
 
