@@ -603,6 +603,11 @@ class Cache:
                              "WHERE q.id = ?", (quiz_id,)).fetchone()
         return dict(row) if row else None
 
+    def save_quiz_results(self, quiz_id, results, when):
+        """After you turn in a quiz in the app: your attempts, as Canvas now has them."""
+        with self.connect() as db:
+            db.execute("UPDATE quizzes SET results = ?, results_at = ? WHERE id = ?", (json.dumps(results), when, quiz_id))
+
     def quiz_for_task(self, assignment_id):
         with self.connect() as db:
             row = db.execute("SELECT id FROM quizzes WHERE assignment_id = ?", (assignment_id,)).fetchone()

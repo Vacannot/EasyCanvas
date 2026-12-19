@@ -244,3 +244,25 @@ body.side-open aside.material { position: static; }
 #side iframe.pdf { height: calc(100vh - var(--header-h, 50px) - 190px); min-height: 360px; }
 #side pre.text-file { max-height: none; }
 @media (max-width: 1099px) { #side { display: none; } }
+
+/* ---------- taking a quiz ---------- */
+.quiz-take { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: .8rem 1rem; }
+.quiz-take > h2 { color: var(--text); }
+.quiz-bar { position: sticky; top: var(--header-h, 50px); z-index: 2; display: flex; flex-wrap: wrap; gap: .5rem 1rem;
+            align-items: center; justify-content: flex-end; padding: .5rem 0; background: var(--panel);
+            border-bottom: 1px solid var(--line); margin-bottom: .8rem; font-size: .9rem; }
+.quiz-clock { font-variant-numeric: tabular-nums; font-weight: 600; margin-right: auto; }
+.quiz-clock:empty { display: none; }
+fieldset.question { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 .8rem; padding: .6rem .9rem .8rem; }
+fieldset.question legend { font-weight: 600; padding: 0 .3rem; }
+.choices { display: grid; gap: .35rem; margin-top: .4rem; }
+label.choice { display: flex; gap: .6rem; align-items: flex-start; padding: .35rem .5rem; border: 1px solid var(--line);
+               border-radius: 6px; cursor: pointer; }
+label.choice:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+label.choice input { margin-top: .3rem; flex-shrink: 0; }
+label.choice iframe.content { flex: 1; }
+.quiz-text, .quiz-number, .quiz-essay, .quiz-form select { font: inherit; padding: .4rem .6rem; border: 1px solid var(--line);
+  border-radius: 6px; background: var(--bg); color: var(--text); max-width: 100%; }
+.quiz-text { width: min(30rem, 100%); } .quiz-number { width: 12rem; } .quiz-essay { width: 100%; }
+.blanks, .matching { display: grid; gap: .4rem; margin-top: .4rem; }
+.match-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(8rem, 16rem); gap: .8rem; align-items: center; }

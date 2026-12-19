@@ -41,7 +41,9 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
 - **Downloaded files are never overwritten.** A newer version in Canvas is marked "updated" and the user
   decides. When they fetch the new version, the old copy is kept next to it, renamed `<name> (old <date>)`
   (decided 2026-12-18).
-- **Read-only in Canvas**, except joining and leaving groups. Handing in work might come later.
+- **Read-only in Canvas**, except joining and leaving groups (`groups.py`) and taking classic quizzes
+  (`quizzes.py`: start an attempt, save answers, turn in; allowed by the user on 2026-12-19). Both ask before
+  any change that uses an attempt or changes membership. Handing in assignments might come later.
 - **Scope:** everything students use. Not the inbox, the calendar view, or teacher/admin features.
   Groups and people pages are in.
 - **AI is optional.** Relevance is decided by rules first, with AI ranking as an extra. The AI could be an
@@ -100,6 +102,10 @@ Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas 
   `locked_for_user` and their preview link returns a 595-byte lock icon.
 - Course totals: `courses?include[]=total_scores` gives `computed_current_score` in the enrollment; courses
   with `hide_final_grades` give nothing (several Chalmers courses do).
+- Quizzes: the quiz-submissions list includes your attempt's `validation_token` (needed to save answers and
+  turn in; the app keeps it in memory only). Quizzes with `one_question_at_a_time` give 401 "Cannot receive one
+  question at a time questions in the API", so they're taken in Canvas. A finished attempt's questions can give
+  401 "Cannot view questions due to quiz settings". Checked read-only; no real attempt started yet.
 - External-tool tasks (Möbius) never get a submission state in Canvas. When they're locked and past due
   the app calls them "closed".
 - Other endpoints that worked in the old `previous-work` project and may be useful later:
@@ -177,6 +183,11 @@ _Last updated: 2026-12-18_
   missing before. A file link the app still can't list opens in Canvas. On windows ≥ 1100 px, file links
   open in a panel on the right (`openBeside` in `files.js`; links inside Canvas text frames too), with
   "Open as page" and Close/Esc.
+- **Taking quizzes (2026-12-19):** `quizzes.py` (status, start or resume, questions, save answers, turn in),
+  `/api/quiz/status|attempt` (GET) and `/api/quiz/start|answer|turn-in` (POST, confirm: true for start and turn
+  in), `web/js/quiz.js` (form per question type, autosave, timer, confirm dialogs). `canvas_api.send` got a
+  `json_body` option. Also fixed: short Canvas texts no longer get a 150 px frame. 80 tests pass on 3.12 and 3.9.
+  Not yet tried on a real quiz (in PLAN.md's "Waiting on you").
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.
@@ -197,6 +208,9 @@ _Last updated: 2026-12-18_
   (decision 4 no longer needed). Old .doc/.ppt/.xls files aren't shown in the app.
 - Group pages show "Join…" only for groups Canvas marks self-signup and not full; leaving is offered only for
   groups that aren't teacher-assigned.
+- Quizzes the app refuses (taken in Canvas instead): one question at a time, lockdown browser, access code,
+  IP filter, file-upload questions, locked. Answers are saved ~0.7 s after each change; when the timer reaches
+  zero the page turns in the saved answers. Correct answers / weights are never sent to the page.
 
 **Next**
 PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put on hold by the user on

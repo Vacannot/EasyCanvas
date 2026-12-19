@@ -152,9 +152,10 @@ async function renderQuiz(id) {
     el("div", { class: "crumbs" }, el("a", { href: `#/course/${q.course_id}/quizzes` }, q.course_name)),
     el("h1", {}, q.title),
     el("div", { class: "facts" }, quizFacts(q), q.points ? el("span", {}, `${num(q.points)} points`) : null),
-    el("div", { class: "toolbar" }, outLink(q.html_url, "Take it in Canvas"),
+    el("div", { class: "toolbar" }, outLink(q.html_url, "Open in Canvas"),
        q.task_id ? el("a", { href: `#/task/${q.task_id}` }, "Open as a task") : null),
     el("section", {}, el("h2", {}, "Your results"), quizResults(q)),
+    quizTakeSection(q),
     el("section", {}, el("h2", {}, "Instructions"), contentFrame(q.description, "This quiz has no instructions.")));
 }
 

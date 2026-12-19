@@ -32,6 +32,7 @@ import settings
 from cache import Cache
 from files import FileError, Files, view_kind
 from groups import GroupError, Groups
+from quizzes import QuizError, Quizzes
 from server import _int, make_server
 from settings import SetupError
 from sync import Syncer
@@ -40,10 +41,13 @@ log = logging.getLogger("canvas-app")
 
 
 class App:
-    def __init__(self, cache, syncer, port, files=None, base_url=None, groups=None):
+    def __init__(self, cache, syncer, port, files=None, base_url=None, groups=None, quizzes=None):
         self.cache, self.syncer, self.port = cache, syncer, port
         self.files = files
         self.groups = groups
+        self.quizzes = quizzes
+        if quizzes:
+            quizzes.clean = self.clean  # question texts are cleaned like every other Canvas text
         self.ranker = ai.Ranker(cache)
         self.base_url = base_url or settings.BASE_URL
 
@@ -211,6 +215,39 @@ class App:
         except GroupError as e:
             return HTTPStatus.CONFLICT, {"error": str(e)}
         return HTTPStatus.OK, {"ok": True, "group": group}
+
+    # ---------- taking a quiz: the other change the app makes in Canvas (quizzes.py) ----------
+    def _quiz_call(self, run):
+        if not self.quizzes:
+            return HTTPStatus.BAD_REQUEST, {"error": "quizzes are not available"}
+        try:
+            return HTTPStatus.OK, run()
+        except QuizError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+
+    def api_quiz_status(self, query, body=None):
+        return self._quiz_call(lambda: self.quizzes.status(_int(query, "id") or -1))
+
+    def api_quiz_attempt(self, query, body=None):
+        return self._quiz_call(lambda: self.quizzes.attempt(_int(query, "id") or -1))
+
+    def api_quiz_start(self, query, body=None):
+        body = body or {}
+        if not isinstance(body.get("quiz_id"), int):
+            return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id"}
+        return self._quiz_call(lambda: self.quizzes.start(body["quiz_id"], confirm=body.get("confirm") is True))
+
+    def api_quiz_answer(self, query, body=None):
+        body = body or {}
+        if not isinstance(body.get("quiz_id"), int):
+            return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id"}
+        return self._quiz_call(lambda: self.quizzes.answer(body["quiz_id"], body.get("answers")))
+
+    def api_quiz_turn_in(self, query, body=None):
+        body = body or {}
+        if not isinstance(body.get("quiz_id"), int):
+            return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id"}
+        return self._quiz_call(lambda: self.quizzes.turn_in(body["quiz_id"], confirm=body.get("confirm") is True))
 
     # ---------- AI ranking (optional) ----------
     def api_ai(self, query, body=None):
@@ -490,11 +527,13 @@ class App:
            "/api/search": api_search, "/api/syllabus": api_syllabus, "/api/quiz": api_quiz,
            "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people,
            "/api/file/render": api_file_render, "/api/file/zip": api_file_zip, "/api/ai": api_ai,
-           "/api/ai/models": api_ai_models}
+           "/api/ai/models": api_ai_models, "/api/quiz/status": api_quiz_status,
+           "/api/quiz/attempt": api_quiz_attempt}
     POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,
-            "/api/rank": api_rank}
+            "/api/rank": api_rank, "/api/quiz/start": api_quiz_start, "/api/quiz/answer": api_quiz_answer,
+            "/api/quiz/turn-in": api_quiz_turn_in}
 
 
 def already_running(port):
@@ -520,7 +559,8 @@ def main(argv=None):
     cache = Cache(settings.DB_PATH)
     syncer = Syncer(cache, settings.canvas, settings.BASE_URL)
     files = Files(cache, settings.canvas, settings.DATA_DIR)
-    app = App(cache, syncer, args.port, files, settings.BASE_URL, Groups(cache, settings.canvas))
+    app = App(cache, syncer, args.port, files, settings.BASE_URL, Groups(cache, settings.canvas),
+              Quizzes(cache, settings.canvas, None))
     url = f"http://127.0.0.1:{args.port}/"
     try:
         server = make_server(app)

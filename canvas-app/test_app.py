@@ -522,16 +522,19 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self.fake.writes, [], "a sync never changes anything in Canvas")
 
     def test_no_other_code_sends_changes(self):
-        """Joining and leaving groups (groups.py) are the only changes the app may make in Canvas."""
+        """Joining and leaving groups (groups.py) and taking quizzes (quizzes.py) are the only changes the app
+        may make in Canvas."""
         here = Path(__file__).parent
         for path in here.glob("*.py"):
-            if path.name in ("test_app.py", "groups.py"):
+            if path.name in ("test_app.py", "groups.py", "quizzes.py"):
                 continue
             text = path.read_text(encoding="utf-8")
             self.assertNotIn(".send(", text, f"{path.name} must not send changes to Canvas")
             self.assertNotIn("urlopen", text, f"{path.name} must use the Canvas client")
         sends = Path(here / "groups.py").read_text(encoding="utf-8").count(".send(")
         self.assertEqual(sends, 2, "join and leave only")
+        sends = Path(here / "quizzes.py").read_text(encoding="utf-8").count(".send(")
+        self.assertEqual(sends, 3, "start an attempt, save answers, turn in")
 
     def test_closed_external_tool(self):
         from datetime import datetime, timezone
@@ -1414,6 +1417,158 @@ class AITests(ServerBase):
 
 
 GOOD_TOKEN = "1234~" + "a" * 60
+
+
+class FakeQuizCanvas(FakeCanvas):
+    """FakeCanvas, plus taking quizzes 41 (all questions at once) and 42 (one question at a time)."""
+    TOKEN = "TOKEN-SECRET-123"
+
+    def __init__(self, data):
+        super().__init__(data)
+        self.data["courses/1/quizzes/41"] = {"id": 41, "one_question_at_a_time": False, "allowed_attempts": -1,
+                                             "question_count": 8, "time_limit": None, "question_types": [
+                                                 "multiple_choice_question", "essay_question"]}
+        self.data["courses/1/quizzes/42"] = {"id": 42, "one_question_at_a_time": True, "cant_go_back": True}
+        self.saved = {}
+
+    def _subs(self):
+        return self.data["courses/1/quizzes/41/submissions"]["quiz_submissions"]
+
+    def get(self, path, params=None):
+        if path == "quiz_submissions/900/questions":
+            self.calls.append(path)
+            return {"quiz_submission_questions": [dict(q, answer=self.saved.get(q["id"])) for q in QUIZ_QUESTIONS]}
+        if path == "courses/1/quizzes/41/submissions/900/time":
+            self.calls.append(path)
+            return {"end_at": "2026-12-19T12:30:00Z", "time_left": 1800}
+        return super().get(path, params)
+
+    def send(self, method, path, data=None, json_body=None):
+        if not path.startswith(("courses/1/quizzes", "quiz_submissions")):
+            return super().send(method, path, data)
+        self.writes.append((method, path, data or json_body))
+        open_ = [x for x in self._subs() if x["workflow_state"] == "untaken"]
+        if path == "courses/1/quizzes/41/submissions":
+            if open_:
+                raise CanvasError(409, "x", "already started")
+            sub = {"id": 900, "attempt": 3, "workflow_state": "untaken", "validation_token": self.TOKEN,
+                   "end_at": "2026-12-19T12:30:00Z"}
+            self._subs().append(sub)
+            return {"quiz_submissions": [sub]}
+        if not open_:
+            raise CanvasError(400, "x", "already complete")
+        body = data or json_body
+        if body.get("validation_token") != self.TOKEN or body.get("attempt") != 3:
+            raise CanvasError(403, "x", "invalid token")
+        if path == "quiz_submissions/900/questions":
+            for q in json_body["quiz_questions"]:
+                self.saved[q["id"]] = q["answer"]
+            return {"quiz_submission_questions": []}
+        if path == "courses/1/quizzes/41/submissions/900/complete":
+            open_[0].update(workflow_state="complete", score=3, kept_score=4, finished_at="2026-12-19T12:10:00Z")
+            return {"quiz_submissions": [dict(open_[0], quiz_points_possible=5, result_url="https://canvas.example/r")]}
+        raise AssertionError(path)
+
+
+# what Canvas's questions list looks like (with answer weights, which must never reach the page)
+QUIZ_QUESTIONS = [
+    {"id": 1, "question_type": "multiple_choice_question", "question_text": "<p>2 + 2?</p><script>x()</script>",
+     "points_possible": 1, "answers": [{"id": 11, "text": "4", "weight": 100}, {"id": 12, "text": "5", "weight": 0}]},
+    {"id": 2, "question_type": "multiple_answers_question", "question_text": "<p>Primes?</p>",
+     "answers": [{"id": 21, "text": "2", "weight": 100}, {"id": 22, "text": "4", "weight": 0}]},
+    {"id": 3, "question_type": "fill_in_multiple_blanks_question", "question_text": "<p>Roses are [color1]</p>",
+     "answers": [{"id": 31, "text": "red", "blank_id": "color1", "weight": 100}]},
+    {"id": 4, "question_type": "multiple_dropdowns_question", "question_text": "<p>Sky is [sky]</p>",
+     "answers": [{"id": 41, "text": "blue", "blank_id": "sky"}, {"id": 42, "text": "green", "blank_id": "sky"}]},
+    {"id": 5, "question_type": "matching_question", "question_text": "<p>Match</p>",
+     "answers": [{"id": 51, "text": "Sweden"}], "matches": [{"match_id": 501, "text": "Stockholm"}]},
+    {"id": 6, "question_type": "numerical_question", "question_text": "<p>Pi?</p>", "answers": [{"id": 61, "exact": 3.14}]},
+    {"id": 7, "question_type": "essay_question", "question_text": "<p>Explain</p>"},
+    {"id": 8, "question_type": "text_only_question", "question_text": "<p>Read this first</p>"},
+]
+
+
+class QuizTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.cache = Cache(Path(self.tmp.name) / "cache.sqlite3")
+        self.fake = FakeQuizCanvas(canvas_data())
+        Syncer(self.cache, lambda: self.fake, BASE).run()
+        from quizzes import Quizzes
+        self.app = app_module.App(self.cache, None, 0, None, BASE, None, Quizzes(self.cache, lambda: self.fake, None))
+        self.quizzes = self.app.quizzes
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_take_a_quiz(self):
+        from quizzes import QuizError
+        s = self.quizzes.status(41)
+        self.assertTrue(s["can_take_here"])
+        self.assertFalse(s["in_progress"])
+        with self.assertRaises(QuizError):
+            self.quizzes.start(41)  # not confirmed: nothing sent
+        self.assertEqual(self.fake.writes, [])
+        a = self.quizzes.start(41, confirm=True)
+        self.assertEqual(a["attempt"], 3)
+        text = json.dumps(a)
+        self.assertNotIn(FakeQuizCanvas.TOKEN, text, "the attempt's key stays on the server")
+        self.assertNotIn("weight", text, "which answer is right never reaches the page")
+        self.assertNotIn("exact", text)
+        self.assertNotIn("script", a["questions"][0]["html"])
+        by_id = {q["id"]: q for q in a["questions"]}
+        self.assertEqual([c["text"] for c in by_id[1]["choices"]], ["4", "5"])
+        self.assertEqual(by_id[3]["blanks"], [{"id": "color1"}])
+        self.assertEqual([o["text"] for o in by_id[4]["blanks"][0]["options"]], ["blue", "green"])
+        self.assertEqual(by_id[5]["matches"], [{"id": 501, "text": "Stockholm"}])
+        self.assertFalse(by_id[8]["answerable"])
+        # a second start picks up the open attempt instead of starting another
+        self.quizzes.forget(41)
+        self.assertTrue(self.quizzes.status(41)["in_progress"])
+        self.assertEqual(self.quizzes.start(41)["attempt"], 3, "resuming needs no confirmation")
+        self.assertEqual(sum(1 for w in self.fake.writes if w[1].endswith("/submissions")), 1)
+        # answers in Canvas's shapes
+        self.quizzes.answer(41, [{"id": 1, "answer": 11}, {"id": 2, "answer": [21]}, {"id": 3, "answer": {"color1": "red"}},
+                                 {"id": 4, "answer": {"sky": 41}}, {"id": 5, "answer": [{"answer_id": 51, "match_id": 501}]},
+                                 {"id": 6, "answer": "3.14"}, {"id": 7, "answer": "Because"}])
+        self.assertEqual(self.fake.saved[5], [{"answer_id": 51, "match_id": 501}])
+        self.assertEqual(self.quizzes.attempt(41)["questions"][0]["answer"], 11, "saved answers come back")
+        for bad in ({"x": {"y": 1}}, [{"answer_id": "1"}], "x" * 20000, True):
+            with self.assertRaises(QuizError):
+                self.quizzes.answer(41, [{"id": 1, "answer": bad}])
+        # turning in
+        with self.assertRaises(QuizError):
+            self.quizzes.turn_in(41)
+        r = self.quizzes.turn_in(41, confirm=True)
+        self.assertEqual((r["score"], r["points"]), (3, 5))
+        self.assertEqual(self.cache.quiz(41)["results"].count('"attempt": 3'), 1, "results updated in the app")
+        with self.assertRaises(QuizError):
+            self.quizzes.answer(41, [{"id": 1, "answer": 12}])  # finished: nothing open
+
+    def test_quizzes_taken_in_canvas(self):
+        from quizzes import QuizError, why_not_here
+        s = self.quizzes.status(42)
+        self.assertFalse(s["can_take_here"])
+        self.assertIn("one question at a time", s["reason"])
+        with self.assertRaises(QuizError):
+            self.quizzes.start(42, confirm=True)
+        self.assertEqual(self.fake.writes, [], "nothing started")
+        self.assertIn("lockdown", why_not_here({"require_lockdown_browser": True}))
+        self.assertIn("access code", why_not_here({"access_code": "x"}))
+        self.assertIn("upload", why_not_here({"question_types": ["file_upload_question"]}))
+        self.assertIn("locked", why_not_here({"locked_for_user": True, "lock_explanation": "<p>This quiz is locked until May</p>"}))
+        self.assertIsNone(why_not_here({"question_types": ["essay_question"]}))
+
+    def test_api_needs_confirmation(self):
+        status, body = self.app.api_quiz_start({}, {"quiz_id": 41})
+        self.assertEqual(status, 409)
+        self.assertIn("confirmation", body["error"])
+        status, body = self.app.api_quiz_start({}, {"quiz_id": 41, "confirm": True})
+        self.assertEqual(status, 200)
+        self.assertNotIn(FakeQuizCanvas.TOKEN, json.dumps(body))
+        status, body = self.app.api_quiz_turn_in({}, {"quiz_id": 41, "confirm": "yes"})
+        self.assertEqual(status, 409, "confirm must be true itself")
+        self.assertEqual(self.app.api_quiz_answer({}, {"answers": []})[0], 400)
 
 
 class FakeSignIn:

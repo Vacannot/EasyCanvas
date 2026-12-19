@@ -1,0 +1,291 @@
+"""Taking a classic Canvas quiz in the app: start (or resume) an attempt, save answers, turn it in.
+
+Besides joining and leaving groups (groups.py), this is the only thing the app changes in Canvas (decided with
+the user on 2026-12-19). test_app.py checks that `send(` appears only in these two files.
+
+- The attempt's validation_token (Canvas's key for saving answers) stays here, in memory. It never goes to the
+  page; after a restart it's asked for again (Canvas returns it with your attempt).
+- Quizzes Canvas won't hand to the API, or that need something the app can't do, are refused with a plain
+  reason and taken in Canvas instead: one question at a time (Canvas: "Cannot receive one question at a time
+  questions in the API"), lockdown browser, access codes, IP filters, file-upload questions.
+- Starting an attempt and turning it in each need confirm=True from the page, which asks you first.
+"""
+import json
+import logging
+import re
+import threading
+import time
+
+import content
+import sync
+from settings import CanvasError
+
+log = logging.getLogger("canvas-app.quizzes")
+
+# question types the app can show and answer; others are taken in Canvas
+ANSWERABLE = {"multiple_choice_question", "true_false_question", "short_answer_question", "essay_question",
+              "fill_in_multiple_blanks_question", "multiple_answers_question", "multiple_dropdowns_question",
+              "matching_question", "numerical_question", "calculated_question", "text_only_question"}
+MAX_TEXT = 16 * 1024  # Canvas's limit for a text answer
+_BLANK = re.compile(r"\[([^\[\]\s]{1,60})\]")
+
+
+class QuizError(Exception):
+    """Something the user should be told, in plain words."""
+
+
+def why_not_here(quiz):
+    """Why this quiz must be taken in Canvas (from Canvas's quiz object), or None if the app can do it."""
+    if quiz.get("locked_for_user"):
+        return quiz.get("lock_explanation") and content.text(quiz["lock_explanation"]) or "This quiz is locked."
+    if quiz.get("one_question_at_a_time"):
+        return "This quiz shows one question at a time, which Canvas only allows on its own site."
+    if quiz.get("require_lockdown_browser") or quiz.get("require_lockdown_browser_for_results"):
+        return "This quiz needs the lockdown browser."
+    if quiz.get("access_code"):
+        return "This quiz needs an access code."
+    if quiz.get("ip_filter"):
+        return "This quiz can only be taken from certain networks."
+    if "file_upload_question" in (quiz.get("question_types") or []):
+        return "This quiz asks you to upload files."
+    unknown = set(quiz.get("question_types") or []) - ANSWERABLE
+    if unknown:
+        return "This quiz has a kind of question the app can't show yet."
+    return None
+
+
+def _first(reply):
+    """The quiz submission in Canvas's {"quiz_submissions": [...]} answer."""
+    subs = reply.get("quiz_submissions") if isinstance(reply, dict) else None
+    return subs[0] if subs else None
+
+
+class Quizzes:
+    def __init__(self, cache, make_api, clean):
+        """clean(html): the app's own cleaning of Canvas HTML (links resolved, pictures through the app)."""
+        self.cache, self.make_api, self.clean = cache, make_api, clean
+        self._attempts = {}  # quiz id: {"id", "attempt", "token", "course_id"}
+        self._lock = threading.Lock()
+
+    # ---------- reading ----------
+    def _quiz(self, quiz_id):
+        row = self.cache.quiz(quiz_id)
+        if not row:
+            raise QuizError("This quiz isn't in the app. Sync, then try again.")
+        return row
+
+    def _canvas_error(self, e, what):
+        log.warning("quiz %s: %s", what, e)
+        if e.status == 403:
+            return QuizError(f"Canvas didn't let you {what} (error 403). Take the quiz in Canvas instead.")
+        if e.status == 401 and "one question at a time" in str(e).lower():
+            return QuizError("This quiz shows one question at a time, which Canvas only allows on its own site.")
+        return QuizError(f"Couldn't {what}: {sync.plain_error(e)}")
+
+    def _in_progress(self, api, row):
+        """Your unfinished attempt in Canvas, if there is one (also after the app was restarted)."""
+        subs = api.get(f"courses/{row['course_id']}/quizzes/{row['id']}/submissions").get("quiz_submissions") or []
+        open_ = [s for s in subs if s.get("workflow_state") == "untaken"]
+        return open_[-1] if open_ else None
+
+    def _remember(self, row, sub):
+        if not sub.get("validation_token"):
+            raise QuizError("Canvas didn't hand over the attempt. Take the quiz in Canvas instead.")
+        state = {"id": sub["id"], "attempt": sub["attempt"], "token": sub["validation_token"],
+                 "course_id": row["course_id"]}
+        with self._lock:
+            self._attempts[row["id"]] = state
+        return state
+
+    def status(self, quiz_id):
+        """Can it be taken here, and is an attempt open? Asks Canvas (a quiz's settings can change)."""
+        row = self._quiz(quiz_id)
+        api = self.make_api()
+        try:
+            quiz = api.get(f"courses/{row['course_id']}/quizzes/{quiz_id}")
+            sub = None if why_not_here(quiz) else self._in_progress(api, row)
+        except CanvasError as e:
+            raise self._canvas_error(e, "check the quiz") from None
+        attempts_used = max([r.get("attempt") or 0 for r in json_list(row.get("results"))] or [0])
+        allowed = quiz.get("allowed_attempts")
+        return {
+            "can_take_here": why_not_here(quiz) is None, "reason": why_not_here(quiz),
+            "in_progress": bool(sub), "attempt": sub["attempt"] if sub else None,
+            "end_at": sub.get("end_at") if sub else None,
+            "attempts_left": None if allowed in (None, -1) else max(allowed - attempts_used, 0),
+            "time_limit": quiz.get("time_limit"), "question_count": quiz.get("question_count"),
+            "hide_results": quiz.get("hide_results"),
+        }
+
+    # ---------- changing (each sent once, never retried) ----------
+    def start(self, quiz_id, confirm=False):
+        """Starts an attempt, or picks up the one already open. Returns the attempt (see attempt())."""
+        row = self._quiz(quiz_id)
+        api = self.make_api()
+        sub = None
+        try:
+            quiz = api.get(f"courses/{row['course_id']}/quizzes/{quiz_id}")
+            reason = why_not_here(quiz)
+            if reason:
+                raise QuizError(reason + " Take it in Canvas instead.")
+            sub = self._in_progress(api, row)
+            if not sub:
+                if not confirm:
+                    raise QuizError("Starting an attempt needs your confirmation.")
+                sub = _first(api.send("POST", f"courses/{row['course_id']}/quizzes/{quiz_id}/submissions", {}))
+                if not sub:
+                    raise QuizError("Canvas didn't start the attempt. Try again, or take the quiz in Canvas.")
+        except CanvasError as e:
+            if e.status == 409:  # an attempt opened meanwhile (in Canvas, another window): pick it up
+                try:
+                    sub = self._in_progress(api, row)
+                except CanvasError:
+                    sub = None
+            if not sub:
+                raise self._canvas_error(e, "start the quiz") from None
+        self._remember(row, sub)
+        return self.attempt(quiz_id)
+
+    def _state(self, quiz_id):
+        with self._lock:
+            state = self._attempts.get(quiz_id)
+        if state:
+            return state
+        row = self._quiz(quiz_id)
+        try:
+            sub = self._in_progress(self.make_api(), row)
+        except CanvasError as e:
+            raise self._canvas_error(e, "find your attempt") from None
+        if not sub:
+            raise QuizError("No attempt is open for this quiz. Start one first.")
+        return self._remember(row, sub)
+
+    def attempt(self, quiz_id):
+        """The open attempt's questions, your saved answers and the time left (nothing secret)."""
+        state = self._state(quiz_id)
+        api = self.make_api()
+        try:
+            items = api.get(f"quiz_submissions/{state['id']}/questions",
+                            {"include[]": ["quiz_question"]}).get("quiz_submission_questions") or []
+            timing = api.get(f"courses/{state['course_id']}/quizzes/{quiz_id}/submissions/{state['id']}/time")
+        except CanvasError as e:
+            raise self._canvas_error(e, "load the questions") from None
+        return {"quiz_id": quiz_id, "attempt": state["attempt"], "end_at": timing.get("end_at"),
+                "time_left": timing.get("time_left"), "questions": [self._question(q) for q in items]}
+
+    def answer(self, quiz_id, answers):
+        """Saves answers in Canvas: [{"id": question id, "answer": ...}], in the shapes Canvas expects."""
+        if not isinstance(answers, list) or not answers or len(answers) > 200:
+            raise QuizError("Nothing to save.")
+        clean = []
+        for a in answers:
+            if not isinstance(a, dict) or not isinstance(a.get("id"), int):
+                raise QuizError("An answer is missing its question.")
+            clean.append({"id": a["id"], "answer": _check_answer(a.get("answer"))})
+        state = self._state(quiz_id)
+        try:
+            self.make_api().send("POST", f"quiz_submissions/{state['id']}/questions", json_body={
+                "attempt": state["attempt"], "validation_token": state["token"], "quiz_questions": clean})
+        except CanvasError as e:
+            if e.status in (400, 403):  # finished meanwhile (time ran out, turned in in Canvas)
+                self.forget(quiz_id)
+            raise self._canvas_error(e, "save your answer") from None
+        return {"saved": len(clean), "at": time.time()}
+
+    def turn_in(self, quiz_id, confirm=False):
+        """Hands the attempt in. Returns your score where the quiz shows it."""
+        if not confirm:
+            raise QuizError("Turning in needs your confirmation.")
+        state = self._state(quiz_id)
+        api = self.make_api()
+        path = f"courses/{state['course_id']}/quizzes/{quiz_id}/submissions/{state['id']}/complete"
+        try:
+            sub = _first(api.send("POST", path, {"attempt": state["attempt"], "validation_token": state["token"]})) or {}
+        except CanvasError as e:
+            raise self._canvas_error(e, "turn in the quiz") from None
+        finally:
+            self.forget(quiz_id)
+        self.refresh_results(quiz_id, api)
+        return {"score": sub.get("score"), "kept_score": sub.get("kept_score"),
+                "points": sub.get("quiz_points_possible"), "workflow_state": sub.get("workflow_state"),
+                "result_url": sub.get("result_url")}
+
+    def forget(self, quiz_id):
+        with self._lock:
+            self._attempts.pop(quiz_id, None)
+
+    def refresh_results(self, quiz_id, api=None):
+        row = self._quiz(quiz_id)
+        api = api or self.make_api()
+        try:
+            subs = api.get(f"courses/{row['course_id']}/quizzes/{quiz_id}/submissions").get("quiz_submissions") or []
+        except CanvasError as e:
+            log.warning("quiz %s results: %s", quiz_id, e)
+            return
+        keep = ("attempt", "score", "kept_score", "finished_at", "workflow_state", "time_spent")
+        self.cache.save_quiz_results(quiz_id, [{k: s.get(k) for k in keep} for s in subs], time.time())
+
+    # ---------- questions, for the page ----------
+    def _question(self, item):
+        q = dict(item.get("quiz_question") or {}, **{k: v for k, v in item.items() if k != "quiz_question"})
+        kind = q.get("question_type") or ""
+        answers = q.get("answers") or []
+        out = {"id": q["id"], "type": kind, "name": q.get("question_name") or "", "points": q.get("points_possible"),
+               "html": self.clean(q.get("question_text") or ""), "answer": q.get("answer"),
+               "flagged": bool(q.get("flagged")), "answerable": kind in ANSWERABLE and kind != "text_only_question"}
+
+        def label(a):
+            html = a.get("html") or ""
+            text = a.get("text") or a.get("answer_text") or a.get("left") or a.get("answer_match_left") or ""
+            return {"id": a.get("id"), "text": text or content.text(html),
+                    "html": self.clean(html) if html and re.search(r"<(img|math|sup|sub|table)", html, re.I) else None}
+
+        if kind in ("multiple_choice_question", "true_false_question", "multiple_answers_question"):
+            out["choices"] = [label(a) for a in answers]
+        elif kind == "matching_question":
+            out["choices"] = [label(a) for a in answers]
+            matches = q.get("matches") or [{"match_id": a.get("match_id"), "text": a.get("right") or a.get("answer_match_right")}
+                                           for a in answers if a.get("match_id")]
+            out["matches"] = [{"id": m.get("match_id"), "text": m.get("text") or ""} for m in matches]
+        elif kind in ("fill_in_multiple_blanks_question", "multiple_dropdowns_question"):
+            blanks = []
+            for a in answers:
+                if a.get("blank_id") and a["blank_id"] not in blanks:
+                    blanks.append(a["blank_id"])
+            for name in _BLANK.findall(q.get("question_text") or ""):
+                if name not in blanks:
+                    blanks.append(name)
+            if kind == "multiple_dropdowns_question":
+                out["blanks"] = [{"id": b, "options": [label(a) for a in answers if a.get("blank_id") == b]} for b in blanks]
+            else:
+                out["blanks"] = [{"id": b} for b in blanks]
+        return out
+
+
+def json_list(text):
+    try:
+        value = json.loads(text or "[]")
+    except ValueError:
+        return []
+    return value if isinstance(value, list) else []
+
+
+def _check_answer(a):
+    """Only the shapes Canvas takes (text, a number, ids, {blank: text or id}, [{answer_id, match_id}])."""
+    def small(x):
+        if isinstance(x, str):
+            if len(x.encode("utf-8")) > MAX_TEXT:
+                raise QuizError("That answer is too long for Canvas.")
+            return True
+        return isinstance(x, (int, float)) and not isinstance(x, bool)
+    if a is None or small(a):
+        return a
+    if isinstance(a, list) and len(a) <= 100:
+        if all(isinstance(x, int) and not isinstance(x, bool) for x in a):
+            return a
+        if all(isinstance(x, dict) and set(x) == {"answer_id", "match_id"} and all(isinstance(v, int) for v in x.values())
+               for x in a):
+            return a
+    if isinstance(a, dict) and len(a) <= 100 and all(isinstance(k, str) and small(v) for k, v in a.items()):
+        return a
+    raise QuizError("That answer isn't in a form Canvas takes.")

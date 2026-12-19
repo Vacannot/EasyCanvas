@@ -219,6 +219,7 @@ async function renderTask(id) {
       el("div", { class: "task-main" },
         t.quiz ? el("section", {}, el("h2", {}, "Quiz"),
           el("div", { class: "facts" }, quizFacts(t.quiz)), quizResults(t.quiz)) : null,
+        t.quiz ? quizTakeSection(t.quiz) : null,
         t.discussion_view ? el("p", {}, el("a", { href: `#/discussion/${t.discussion_view}` }, "Read the discussion and its replies →")) : null,
         el("section", {}, el("h2", {}, "Description"), contentFrame(t.description, "This task has no description.")),
         rubricTable(t.rubric, t.submission.rubric),

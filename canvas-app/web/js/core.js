@@ -139,7 +139,8 @@ function contentFrame(html, empty) {
     const doc = frame.contentDocument;
     if (!doc) return;
     doc.addEventListener("click", (e) => fileLinkClick(e));  // file links open beside the page (files.js)
-    const fit = () => { frame.style.height = `${doc.documentElement.scrollHeight + 4}px`; };
+    // the content's own height (scrollHeight is never less than the frame, so short texts never shrank)
+    const fit = () => { frame.style.height = `${Math.ceil(doc.documentElement.getBoundingClientRect().height) + 4}px`; };
     fit();
     new ResizeObserver(fit).observe(doc.body);
   });

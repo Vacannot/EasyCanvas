@@ -42,8 +42,8 @@ side by side.
 
 ## Your data and Canvas
 
-- The app only **reads** Canvas. The one exception is joining and leaving groups, which it asks you about
-  first.
+- The app only **reads** Canvas. The exceptions are joining and leaving groups, and taking quizzes (starting
+  an attempt, saving your answers, turning it in). It asks you before joining, leaving, starting and turning in.
 - Your token is saved in your home folder (`.canvas_token`), never in this folder. The app's cache and your
   downloaded files stay in `canvas-app/data/` on your computer. **Settings → Forget my data** removes it all.
 - Files are downloaded only when you choose to, and a downloaded file is never overwritten.

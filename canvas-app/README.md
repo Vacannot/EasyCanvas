@@ -39,8 +39,11 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   signed in to: Claude Code, Codex or agy (no key: it uses your subscription). A task's page then has **Rank with AI**: the AI puts the rules' material in order and
   says why. The first time, the app tells you exactly what will be sent. Answers are saved, so asking
   again costs nothing; if the AI fails, the rules' list stays.
+- **Taking quizzes.** Classic quizzes that show all questions at once can be taken in the app: start an
+  attempt, answer (saved in Canvas as you go, with a timer if the quiz has one), turn in, see your score.
+  Quizzes that need Canvas itself (one question at a time, lockdown browser, access code) say so and link there.
 - **Groups and people.** Your groups with their members, and the groups you could join. **Join** and
-  **Leave** are the only things the app changes in Canvas, and it asks you first. The people list is
+  **Leave** change your groups in Canvas, and the app asks you first. The people list is
   fetched when you ask for it (long lists take a while).
 
 ## Get started
@@ -88,7 +91,8 @@ variables are listed at the top of `settings.py`.
 | `files.py` | downloads, pictures inside pages, "show in folder" |
 | `office.py` | shows Word, PowerPoint and Excel files and zip contents (standard library only) |
 | `ai.py` | optional AI ranking: settings, keys (one per service, next to your token), the three kinds of provider (OpenAI-compatible, Anthropic, command-line tools) |
-| `groups.py` | joining and leaving groups, the only changes the app makes in Canvas; the people list |
+| `groups.py` | joining and leaving groups; the people list |
+| `quizzes.py` | taking a quiz: start or resume an attempt, save answers, turn in |
 | `eval_relevance.py` | measures the suggestions against your own answers |
 | `test_live.py` | read-only check that the Canvas endpoints still answer as the app expects (uses your token) |
 | `cache.py` | the SQLite cache (`data\cache.sqlite3`) |
@@ -107,8 +111,10 @@ variables are listed at the top of `settings.py`.
   your token, grades or files) to the service you chose, and asks you before the first time. A
   command-line tool runs with its tools off (or read-only), in an empty folder, without your token in its
   environment.
-- The app only reads from Canvas, except when you join or leave a group, which it asks you to confirm
-  first. That code lives in `groups.py` alone, and a test checks that no other file can change anything.
+- The app only reads from Canvas, except when you join or leave a group or take a quiz. It asks before
+  joining, leaving, starting an attempt and turning in. That code lives in `groups.py` and `quizzes.py`
+  alone, and a test checks that no other file can change anything. An attempt's key from Canvas stays in
+  the app's memory and never reaches the page.
 - Canvas content is cleaned before it's shown, and shown in frames where scripts can't run. Downloaded
   files are never run by the app.
 - `data\` holds your cached course data, your downloads (`data\files\`) and pictures from pages

@@ -203,9 +203,10 @@ class Canvas:
                     raise CanvasError("network error", _clean(url), f"the answer was cut off ({e})") from None
                 time.sleep(2 ** attempt)
 
-    def send(self, method, path, data=None):
+    def send(self, method, path, data=None, json_body=None):
         """A request that changes something in Canvas (POST, PUT or DELETE): sent once, never retried, and
-        never redirected. Only the study app's group join/leave uses it; everything else here only reads."""
+        never redirected. data goes form-encoded, json_body as JSON (for nested answers). Only the study app
+        uses it (joining and leaving groups, taking quizzes); everything else here only reads."""
         if method not in ("POST", "PUT", "DELETE"):
             raise ValueError(f"send() is for changes, not {method}")
         url = self.url(path)
@@ -216,9 +217,13 @@ class Canvas:
             headers["Authorization"] = "Bearer " + self._token
         if self._cookies:
             headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in self._cookies.items())
-        body = urlencode(data or {}, doseq=True).encode() if data is not None else None
-        if body is not None:
-            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        if json_body is not None:
+            body = json.dumps(json_body).encode()
+            headers["Content-Type"] = "application/json"
+        else:
+            body = urlencode(data or {}, doseq=True).encode() if data is not None else None
+            if body is not None:
+                headers["Content-Type"] = "application/x-www-form-urlencoded"
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
             resp = self._opener.open(req, timeout=self.timeout)
