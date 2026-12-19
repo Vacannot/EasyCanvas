@@ -163,6 +163,7 @@ document.getElementById("sync-button").addEventListener("click", async () => {
 window.addEventListener("hashchange", route);
 setupSearch();
 setupChrome();
+setupFeedback();
 load().then(pollSync).catch((e) => {
   fill(main(), el("p", { class: "error" }, `Could not load: ${e.message}`));
 });

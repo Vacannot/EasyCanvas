@@ -1491,6 +1491,125 @@ QUIZ_QUESTIONS = [
 ]
 
 
+class UpdateTests(unittest.TestCase):
+    """updates.py with a fake GitHub: nothing is fetched from the internet."""
+    NEW = "b" * 40
+    OLD = "a" * 40
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "EasyCanvas"
+        (self.root / "canvas-app" / "data").mkdir(parents=True)
+        (self.root / "canvas-app" / "data" / "cache.sqlite3").write_text("mine")
+        (self.root / "canvas-app" / "app.py").write_text("old")
+        (self.root / "canvas-app" / "gone.py").write_text("removed upstream")
+        (self.root / "notes.txt").write_text("the user's own file")
+        (self.root / ".installed-files").write_text(json.dumps(["canvas-app/app.py", "canvas-app/gone.py"]))
+        (self.root / ".installed-version").write_text(json.dumps({"commit": self.OLD}))
+        self.zip_files = {"canvas-app/app.py": "new", "canvas-app/web/js/new.js": "js",
+                          "canvas-app/data/cache.sqlite3": "evil overwrite"}
+        self.fetched = []
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def zip_bytes(self, files):
+        import io, zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            for name, text in files.items():
+                z.writestr(f"EasyCanvas-{self.NEW}/{name}", text)
+        return buf.getvalue()
+
+    def fake_get(self, url, limit=0):
+        self.fetched.append(url)
+        if url.endswith("/commits/main"):
+            return json.dumps({"sha": self.NEW, "commit": {"message": "Newest\n\ndetails",
+                                                           "committer": {"date": "2026-12-20T10:00:00Z"}}}).encode()
+        if "/compare/" in url:
+            return json.dumps({"status": "ahead", "ahead_by": 2, "commits": [
+                {"commit": {"message": "First change"}}, {"commit": {"message": "Newest"}}]}).encode()
+        if url.startswith("https://codeload.github.com/"):
+            return self.zip_bytes(self.zip_files)
+        raise AssertionError(url)
+
+    def updater(self):
+        from updates import Updater
+        return Updater(root=self.root, repo="someone/EasyCanvas", get=self.fake_get)
+
+    def test_check_and_install_download(self):
+        u = self.updater()
+        s = u.check()
+        self.assertTrue(s["available"])
+        self.assertEqual(s["notes"], ["Newest", "First change"], "newest first")
+        self.assertEqual(s["current"]["commit"], self.OLD)
+        u.install()
+        self.assertIn(f"https://codeload.github.com/someone/EasyCanvas/zip/{self.NEW}", self.fetched, "that exact version")
+        self.assertEqual((self.root / "canvas-app/app.py").read_text(), "new")
+        self.assertEqual((self.root / "canvas-app/web/js/new.js").read_text(), "js")
+        self.assertEqual((self.root / "canvas-app/data/cache.sqlite3").read_text(), "mine", "data is never touched")
+        self.assertFalse((self.root / "canvas-app/gone.py").exists(), "removed upstream, installed by us")
+        self.assertEqual((self.root / "notes.txt").read_text(), "the user's own file", "not ours: kept")
+        self.assertEqual(u.current()["commit"], self.NEW)
+        self.assertFalse(u.check()["available"])
+
+    def test_refuses_strange_downloads(self):
+        from updates import UpdateError, Updater, fetch
+        for bad in ({"../outside.py": "x", "canvas-app/app.py": "new"}, {"canvas-app/other.py": "no app.py"}):
+            self.zip_files = bad
+            u = self.updater()
+            u.check()
+            with self.assertRaises(UpdateError):
+                u.install()
+            self.assertEqual((self.root / "canvas-app/app.py").read_text(), "old", "nothing changed")
+        self.assertFalse((self.root.parent / "outside.py").exists())
+        with self.assertRaises(UpdateError):
+            fetch("https://example.com/evil.zip")  # only GitHub
+        with self.assertRaises(UpdateError):
+            Updater(root=self.root, get=self.fake_get).install()  # no check yet
+
+    def test_unknown_version_and_unpushed_changes(self):
+        (self.root / ".installed-version").unlink()
+        self.assertTrue(self.updater().check()["available"], "a download from before updates existed")
+        from updates import UpdateError
+
+        def no_compare(url, limit=0):
+            if "/compare/" in url:
+                raise UpdateError("GitHub answered with error 404.")
+            return self.fake_get(url)
+        (self.root / ".installed-version").write_text(json.dumps({"commit": "c" * 40}))
+        from updates import Updater
+        self.assertFalse(Updater(root=self.root, get=no_compare).check()["available"], "GitHub doesn't know it")
+
+    def test_git_copy_with_changes_is_not_updated(self):
+        import shutil, subprocess
+        if not shutil.which("git"):
+            self.skipTest("git not installed")
+        run = lambda *a: subprocess.run(["git", "-C", str(self.root), *a], capture_output=True, check=True)
+        run("init", "-q", "-b", "main")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "add", "canvas-app/app.py")
+        run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x")
+        (self.root / "canvas-app/app.py").write_text("edited by hand")
+        u = self.updater()
+        self.assertEqual(u.current()["how"], "git")
+        u.check()
+        from updates import UpdateError
+        with self.assertRaises(UpdateError) as e:
+            u.install()
+        self.assertIn("changes that aren't committed", str(e.exception))
+        self.assertEqual((self.root / "canvas-app/app.py").read_text(), "edited by hand")
+
+    def test_api(self):
+        app = app_module.App(None, None, 0, updater=self.updater())
+        self.assertEqual(app.api_update_install({}, {})[0], 400, "needs confirm")
+        app.api_update_check({})
+        restarted = []
+        app.on_restart = lambda: restarted.append(1)
+        status, body = app.api_update_install({}, {"confirm": True})
+        self.assertEqual((status, restarted), (200, [1]))
+        self.assertTrue(app.restart_requested)
+
+
 class QuizTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

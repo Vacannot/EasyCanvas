@@ -19,9 +19,11 @@ import json
 import logging
 import mimetypes
 import os
+import subprocess
 import threading
 import webbrowser
 from http import HTTPStatus
+from pathlib import Path
 from urllib.parse import quote
 
 import ai
@@ -33,6 +35,7 @@ from cache import Cache
 from files import FileError, Files, view_kind
 from groups import GroupError, Groups
 from quizzes import QuizError, Quizzes
+from updates import UpdateError, Updater
 from server import _int, make_server
 from settings import SetupError
 from sync import Syncer
@@ -41,11 +44,14 @@ log = logging.getLogger("canvas-app")
 
 
 class App:
-    def __init__(self, cache, syncer, port, files=None, base_url=None, groups=None, quizzes=None):
+    def __init__(self, cache, syncer, port, files=None, base_url=None, groups=None, quizzes=None, updater=None):
         self.cache, self.syncer, self.port = cache, syncer, port
         self.files = files
         self.groups = groups
         self.quizzes = quizzes
+        self.updater = updater
+        self.restart_requested = False
+        self.on_restart = None  # set by main(): stops the server so it can start again
         if quizzes:
             quizzes.clean = self.clean  # question texts are cleaned like every other Canvas text
         self.ranker = ai.Ranker(cache)
@@ -251,6 +257,33 @@ class App:
         if not isinstance(body.get("quiz_id"), int):
             return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id"}
         return self._quiz_call(lambda: self.quizzes.turn_in(body["quiz_id"], confirm=body.get("confirm") is True))
+
+    # ---------- updating from GitHub (updates.py) ----------
+    def api_update(self, query, body=None):
+        if not self.updater:
+            return HTTPStatus.OK, {"disabled": True}
+        return HTTPStatus.OK, self.updater.status()
+
+    def api_update_check(self, query, body=None):
+        if not self.updater:
+            return HTTPStatus.BAD_REQUEST, {"error": "updates are not available"}
+        return HTTPStatus.OK, self.updater.check()
+
+    def api_update_install(self, query, body=None):
+        if not self.updater:
+            return HTTPStatus.BAD_REQUEST, {"error": "updates are not available"}
+        if (body or {}).get("confirm") is not True:
+            return HTTPStatus.BAD_REQUEST, {"error": "need confirm: true"}
+        if self.syncer and self.syncer.status().get("running"):
+            return HTTPStatus.CONFLICT, {"error": "A sync is running. Update when it's done."}
+        try:
+            version = self.updater.install()
+        except UpdateError as e:
+            return HTTPStatus.CONFLICT, {"error": str(e)}
+        self.restart_requested = True
+        if self.on_restart:
+            self.on_restart()
+        return HTTPStatus.OK, {"ok": True, "current": version}
 
     # ---------- AI ranking (optional) ----------
     def api_ai(self, query, body=None):
@@ -531,12 +564,13 @@ class App:
            "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people,
            "/api/file/render": api_file_render, "/api/file/zip": api_file_zip, "/api/ai": api_ai,
            "/api/ai/models": api_ai_models, "/api/quiz/status": api_quiz_status,
-           "/api/quiz/attempt": api_quiz_attempt, "/api/quiz/review": api_quiz_review}
+           "/api/quiz/attempt": api_quiz_attempt, "/api/quiz/review": api_quiz_review, "/api/update": api_update}
     POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/hide": api_hide,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,
             "/api/rank": api_rank, "/api/quiz/start": api_quiz_start, "/api/quiz/answer": api_quiz_answer,
-            "/api/quiz/turn-in": api_quiz_turn_in}
+            "/api/quiz/turn-in": api_quiz_turn_in, "/api/update/check": api_update_check,
+            "/api/update/install": api_update_install}
 
 
 def already_running(port):
@@ -563,7 +597,7 @@ def main(argv=None):
     syncer = Syncer(cache, settings.canvas, settings.BASE_URL)
     files = Files(cache, settings.canvas, settings.DATA_DIR)
     app = App(cache, syncer, args.port, files, settings.BASE_URL, Groups(cache, settings.canvas),
-              Quizzes(cache, settings.canvas, None))
+              Quizzes(cache, settings.canvas, None), Updater())
     url = f"http://127.0.0.1:{args.port}/"
     try:
         server = make_server(app)
@@ -578,6 +612,9 @@ def main(argv=None):
     print(f"Canvas study app: {url}  (keep this window open; Ctrl+C or closing it stops the app)")
     if settings.token_source() is None:
         print("No Canvas token yet: the page will show you how to connect.")
+    app.on_restart = lambda: threading.Timer(0.8, server.shutdown).start()
+    if not os.environ.get("CANVAS_APP_NO_UPDATE_CHECK"):
+        app.updater.check_in_background()  # asks GitHub once; nothing personal is sent
     if not args.no_sync:
         syncer.start()
     if not args.no_browser:
@@ -588,6 +625,21 @@ def main(argv=None):
         pass
     finally:
         server.server_close()
+    if app.restart_requested:
+        _restart(args)
+
+
+def _restart(args):
+    """Starts the updated app in this same window. The port is already free (the server was closed), and only
+    options every version knows are passed, so this also works if the new version is older or simpler."""
+    argv = [sys.executable, str(Path(__file__).resolve()), "--port", str(args.port), "--no-browser"]
+    if args.no_sync:
+        argv.append("--no-sync")
+    print("Updated. Starting the new version...", flush=True)
+    if os.name == "nt":
+        subprocess.Popen(argv, cwd=str(Path(__file__).resolve().parent))  # shares this console window
+    else:
+        os.execv(sys.executable, argv)  # replaces this process, same terminal
 
 
 if __name__ == "__main__":

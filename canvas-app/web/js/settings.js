@@ -58,7 +58,7 @@ function renderSetup() {
       setup.address_from_env ? el("p", { class: "muted" }, "Set by CANVAS_BASE_URL.") : null),
     el("div", { class: "actions" }, connect),
     message,
-    el("p", { class: "muted small" }, "The app only reads from Canvas (apart from joining and leaving groups, if you ask it to). The token is saved in your user folder, never shown again, and never sent anywhere but Canvas."));
+    el("p", { class: "muted small" }, "The app only reads from Canvas (apart from joining and leaving groups and taking quizzes, when you ask it to). The token is saved in your user folder, never shown again, and never sent anywhere but Canvas."));
   if (setup.token_from_env) {
     fill(main(), el("div", { class: "setup" }, el("h1", {}, "Canvas didn't accept the token"),
       el("p", {}, "The token comes from the CANVAS_TOKEN environment variable. Change it there and start the app again.")));

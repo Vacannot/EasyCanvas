@@ -47,6 +47,13 @@ side by side.
 - Your token is saved in your home folder (`.canvas_token`), never in this folder. The app's cache and your
   downloaded files stay in `canvas-app/data/` on your computer. **Settings → Forget my data** removes it all.
 - Files are downloaded only when you choose to, and a downloaded file is never overwritten.
+- When it starts, the app asks GitHub whether there's a newer version (nothing about you is sent). The
+  button next to Settings then says **Update available**; pressing it installs the update and restarts the
+  app. Your data, token and downloads are kept. A git clone is updated with a git pull, and only when it
+  has no changes of its own.
+- The **Bug** button opens a new GitHub issue with your description, the page address and the app version,
+  and copies a screenshot for you to paste. Issues are public, so leave the screenshot out if it shows
+  grades or names. You need a free GitHub account to send it.
 
 ## For developers
 

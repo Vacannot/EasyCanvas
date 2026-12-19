@@ -37,6 +37,10 @@ Things only you can do. The app works without them, but these steps aren't finis
 - [ ] **Join and leave a group (3.2).** None of your current courses has a group you can sign up for
   yourself (they're all "teachers choose"). When one does, open the course's Groups tab, press Join…,
   check in Canvas that you're in, then Leave… and check again. (The app asks before each change.)
+- [ ] **Bug button in your own browser (added 2026-12-19).** Open the app in Chrome or Edge, press **Bug**,
+  choose this tab in the sharing prompt, and check the screenshot looks right. Write a test description and
+  press "Open on GitHub…", paste with Ctrl+V on GitHub, and check the issue looks right (you can close it
+  afterwards). The built-in preview browser can't take screenshots, so this part is untried.
 - [x] **Take a real quiz in the app (added 2026-12-19; done the same day).** Pick a practice quiz with unlimited attempts that
   shows all questions at once (the app sends one-question-at-a-time quizzes to Canvas). Press "Start an
   attempt…", answer a few questions, reload the page to check your answers are kept, then "Turn in…".

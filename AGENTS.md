@@ -37,6 +37,7 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
 - **A task** is anything a student hands in or is graded on: assignments, quizzes, graded discussions,
   external tools. Never things students create for themselves in Canvas.
 - **Sync** runs once when the app starts and when the user presses Sync. No other background syncing.
+  (The update check also asks GitHub once at start and when the user presses the update button; nothing else.)
 - **Files are never downloaded in bulk.** The app lists them; the user chooses what to fetch.
 - **Downloaded files are never overwritten.** A newer version in Canvas is marked "updated" and the user
   decides. When they fetch the new version, the old copy is kept next to it, renamed `<name> (old <date>)`
@@ -194,6 +195,17 @@ _Last updated: 2026-12-18_
   Canvas still gives: the latest attempt's questions with right/wrong, and for graded quizzes the submission history
   (`assignments/:id/submissions/self?include[]=submission_history` → `submission_data`: your answers, points and
   right/wrong per question for every attempt, but no texts). Canvas never gives students' apps the correct answers.
+- **Updates and bug reports (2026-12-19):** `updates.py` + header button next to Settings ("Up to date" /
+  "Update available"). Check: GitHub API `commits/main`, then `compare/<mine>...<latest>` for what's new. Install:
+  git clone → `git fetch` + `merge --ff-only` (refused with local changes or another branch); otherwise the ZIP of
+  that commit from codeload, copied over the program files (never `canvas-app/data*`, `.git`, `.venv`), with
+  `.installed-version` / `.installed-files` (gitignored) recording what was installed. Then the app restarts
+  itself (POSIX `execv`, Windows a new process in the same console) with only options every version knows.
+  Tried for real: an install from GitHub into a scratch copy, and the whole restart cycle in the browser.
+  **Bug** button (`web/js/feedback.js`): screenshot via `getDisplayMedia` (the browser asks; the built-in preview
+  browser refuses, so that path showed "no screenshot"), description required, opens
+  `github.com/<repo>/issues/new?title=…&body=…` and copies the screenshot to the clipboard for Ctrl+V (the user
+  chose a prefilled page over tokens or a relay). The repo comes from `CANVAS_APP_REPO` (default Vacannot/EasyCanvas).
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

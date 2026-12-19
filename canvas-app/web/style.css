@@ -276,3 +276,16 @@ fieldset.question.partial { border-color: var(--amber); }
 .verdict.right { color: var(--green); } .verdict.wrong { color: var(--red); } .verdict.partial { color: var(--amber); }
 fieldset.reviewed label.choice { cursor: default; }
 fieldset.reviewed input:disabled, fieldset.reviewed select:disabled, fieldset.reviewed textarea:disabled { opacity: 1; color: var(--text); }
+
+/* ---------- update button and bug reports ---------- */
+#update-button { color: var(--muted); font-size: .85rem; }
+#update-button.update-ready { color: #fff; background: var(--accent); border-color: var(--accent); font-weight: 600; }
+dialog.bug-dialog { width: min(40rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); border: 1px solid var(--line);
+  border-radius: 10px; background: var(--panel); color: var(--text); padding: 1rem 1.2rem; }
+dialog.bug-dialog::backdrop { background: rgb(0 0 0 / .45); }
+dialog.bug-dialog h2 { margin-top: 0; }
+dialog.bug-dialog textarea { width: 100%; font: inherit; padding: .5rem; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--bg); color: var(--text); margin: .3rem 0 .8rem; }
+.bug-shot img { display: block; max-width: 100%; max-height: 14rem; object-fit: contain; border: 1px solid var(--line);
+  border-radius: 6px; margin: .4rem 0; }
+.bug-msg:empty { display: none; }

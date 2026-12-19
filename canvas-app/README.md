@@ -44,6 +44,9 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   **See answers** on any finished attempt shows your answers with right/wrong and points, as far as Canvas
   tells apps (it never gives the correct answers).
   Quizzes that need Canvas itself (one question at a time, lockdown browser, access code) say so and link there.
+- **Updates and bug reports.** The button next to Settings shows when a newer version is on GitHub and
+  installs it with one press (then the app restarts). **Bug** takes a screenshot of the page (the browser
+  asks which tab to share: pick this one), asks what went wrong, and opens a prefilled GitHub issue.
 - **Groups and people.** Your groups with their members, and the groups you could join. **Join** and
   **Leave** change your groups in Canvas, and the app asks you first. The people list is
   fetched when you ask for it (long lists take a while).
@@ -94,6 +97,7 @@ variables are listed at the top of `settings.py`.
 | `office.py` | shows Word, PowerPoint and Excel files and zip contents (standard library only) |
 | `ai.py` | optional AI ranking: settings, keys (one per service, next to your token), the three kinds of provider (OpenAI-compatible, Anthropic, command-line tools) |
 | `groups.py` | joining and leaving groups; the people list |
+| `updates.py` | checking GitHub for a newer version and installing it |
 | `quizzes.py` | taking a quiz: start or resume an attempt, save answers, turn in |
 | `eval_relevance.py` | measures the suggestions against your own answers |
 | `test_live.py` | read-only check that the Canvas endpoints still answer as the app expects (uses your token) |
@@ -117,6 +121,11 @@ variables are listed at the top of `settings.py`.
   joining, leaving, starting an attempt and turning in. That code lives in `groups.py` and `quizzes.py`
   alone, and a test checks that no other file can change anything. An attempt's key from Canvas stays in
   the app's memory and never reaches the page.
+- Updates come only from this project's GitHub repository (the exact version that was checked). They never
+  touch `data*\`, your token or anything outside the app's own files, and a git clone with changes of its
+  own isn't updated. The check at start sends nothing about you.
+- Bug reports go to GitHub only when you press Create there yourself. GitHub issues are public: the dialog
+  shows the screenshot first and lets you leave it out.
 - Canvas content is cleaned before it's shown, and shown in frames where scripts can't run. Downloaded
   files are never run by the app.
 - `data\` holds your cached course data, your downloads (`data\files\`) and pictures from pages
