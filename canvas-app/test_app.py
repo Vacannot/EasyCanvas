@@ -2029,6 +2029,138 @@ class SyncAfterUpdateTests(unittest.TestCase):
         self.assertTrue(sync.sync_needed_after_update(empty))
 
 
+class ChangesTests(unittest.TestCase):
+    """What's new since you last looked (changes.py): differences between one sync and the next."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = Cache(Path(self.tmp.name) / "cache.sqlite3")
+        self.data = canvas_data()
+        self.syncer = Syncer(self.cache, lambda: FakeCanvas(self.data), BASE)
+
+    def kinds(self):
+        import changes
+        return sorted((c["kind"], c["item_id"]) for c in changes.unseen(self.cache))
+
+    def change_canvas(self):
+        from datetime import datetime, timezone
+        d = self.data
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        a = {x["id"]: x for x in d["courses/1/assignments"]}
+        a[11]["due_at"] = "2026-12-22T22:59:00Z"
+        a[16]["submission"] = {"workflow_state": "graded", "score": 9, "grade": "9"}
+        d["courses/1/assignments"].append(assignment(20, "Hand-in 2", due="2027-01-10T22:59:00Z"))
+        d["courses/1/discussion_topics"].append({"id": 1002, "title": "Room change", "posted_at": now,
+                                                 "author": {"display_name": "Teacher"}, "message": "<p>Room B</p>"})
+        sub = d["courses/1/students/submissions"][0]
+        sub["submission_comments"] = sub["submission_comments"] + [
+            {"id": 3, "author_id": 6, "author_name": "Teacher", "comment": "See also task 3", "created_at": now},
+            {"id": 4, "author_id": 5, "author_name": "Me", "comment": "Thanks", "created_at": now}]  # your own: not new
+        d["courses/1/modules"][0]["items"].append({"id": 607, "position": 6, "title": "Lecture 2", "type": "File",
+                                                   "content_id": 707})
+        d["courses/1/modules"][0]["items_count"] = 6
+        d["courses/1/files/707"] = {"id": 707, "display_name": "Lecture 2.pdf", "size": 10}
+
+    def test_first_sync_records_nothing(self):
+        self.syncer.run()
+        self.assertEqual(self.kinds(), [])
+        self.syncer.run()  # nothing changed in Canvas
+        self.assertEqual(self.kinds(), [])
+
+    def test_later_sync_records_what_changed(self):
+        import changes
+        self.syncer.run()
+        self.change_canvas()
+        self.syncer.run()
+        self.assertEqual(self.kinds(), [("announcement", "1002"), ("comment", "11"), ("due", "11"), ("file_new", "707"),
+                                        ("grade", "16"), ("task", "20")])
+        by_kind = {c["kind"]: c for c in changes.unseen(self.cache)}
+        self.assertEqual(by_kind["due"]["info"], {"from": "2026-12-20T22:59:00Z", "to": "2026-12-22T22:59:00Z"})
+        self.assertEqual((by_kind["grade"]["info"]["score"], by_kind["grade"]["info"]["old_score"]), (9, None))
+        self.assertEqual((by_kind["comment"]["info"]["count"], by_kind["comment"]["info"]["author"]), (1, "Teacher"))
+        self.assertEqual(by_kind["file_new"]["title"], "Lecture 2.pdf")
+        self.assertEqual(by_kind["task"]["course_name"], "Linear Algebra")
+        self.syncer.run()  # the same again: nothing more
+        self.assertEqual(len(self.kinds()), 6)
+        # moved again: still one line, from the first date
+        next(x for x in self.data["courses/1/assignments"] if x["id"] == 11)["due_at"] = "2026-12-23T22:59:00Z"
+        self.syncer.run()
+        due = [c for c in changes.unseen(self.cache) if c["kind"] == "due"]
+        self.assertEqual([c["info"] for c in due], [{"from": "2026-12-20T22:59:00Z", "to": "2026-12-23T22:59:00Z"}])
+        # hidden tasks and courses don't show; your own course name does
+        self.cache.set_hidden("task", 20, True)
+        self.assertNotIn(("task", "20"), self.kinds())
+        self.cache.set_nickname(1, "LinAlg")
+        self.assertTrue(all(c["course_name"] == "LinAlg" for c in changes.unseen(self.cache)))
+        self.cache.set_hidden("course", 1, True)
+        self.assertEqual(self.kinds(), [])
+        self.cache.set_hidden("course", 1, False)
+        changes.mark_seen(self.cache, [c["id"] for c in changes.unseen(self.cache)])
+        self.assertEqual(self.kinds(), [])
+
+    def test_failed_course_records_nothing(self):
+        self.syncer.run()
+        self.change_canvas()
+        self.data["courses/1/modules"] = CanvasError(500, "https://canvas.example/api/v1/courses/1/modules", "broken")
+        self.syncer.run()
+        self.assertEqual(self.kinds(), [], "the course failed: its old rows stay and nothing is new")
+        self.assertEqual({t["id"]: t["due_at"] for t in self.cache.tasks(1)}[11], "2026-12-20T22:59:00Z")
+        self.assertNotIn(20, {t["id"] for t in self.cache.tasks(1)})
+
+    def test_area_open_again_is_not_new(self):
+        anns = self.data["courses/1/discussion_topics"]
+        self.data["courses/1/discussion_topics"] = CanvasError(403, "x", "closed")
+        self.syncer.run()
+        self.data["courses/1/discussion_topics"] = anns  # an old announcement, visible again
+        self.syncer.run()
+        self.assertEqual(self.kinds(), [])
+
+    def test_updated_download(self):
+        self.syncer.run()
+        Files(self.cache, lambda: FakeCanvas(self.data), Path(self.tmp.name) / "data").download(701)
+        for f in (self.data["courses/1/files"][0], self.data["courses/1/files/701"]):
+            f.update(size=6, modified_at="2026-12-01T08:00:00Z")
+        self.syncer.run()
+        self.assertEqual(self.kinds(), [("file_updated", "701")])
+        self.syncer.run()
+        self.assertEqual(self.kinds(), [("file_updated", "701")], "said once")
+
+    def test_notification(self):
+        import changes
+        import subprocess
+        shown = []
+        self.syncer.run()
+        started = time.time()
+        self.change_canvas()
+        self.syncer.run()
+        with mock.patch.object(changes, "notify", lambda title, text, run=None: shown.append(text) or True):
+            self.assertFalse(changes.after_sync(self.cache, started), "off by default")
+            self.cache.set_state(changes.NOTIFY_KEY, True)
+            self.assertTrue(changes.after_sync(self.cache, started))
+            self.assertFalse(changes.after_sync(self.cache, time.time() + 1), "nothing new since then")
+        self.assertEqual(shown, ["1 new grade, 1 new comment, 1 announcement, 1 new file, 1 new task, 1 moved due date."])
+        if os.name == "nt":  # the Windows notification: no console window, the texts never on a command line
+            calls = []
+            self.assertTrue(changes.notify("Title <x>", "Text & more", lambda *a, **k: calls.append((a, k))))
+            (args,), kw = calls[0]
+            self.assertEqual(kw["creationflags"], subprocess.CREATE_NO_WINDOW)
+            self.assertEqual((kw["env"]["EASYCANVAS_TITLE"], kw["env"]["EASYCANVAS_TEXT"]), ("Title <x>", "Text & more"))
+            self.assertFalse(any("Text" in a for a in args))
+
+
+class ChangesServerTests(ServerBase):
+    def test_routes(self):
+        status, _, raw = self.request("/api/changes")
+        self.assertEqual((status, json.loads(raw)), (200, {"changes": [], "notify": False}))
+        self.assertEqual(self.post("/api/changes/seen", {"ids": ["1"]})[0], 400)
+        self.assertEqual(self.post("/api/changes/seen", {"ids": []}), (200, {"ok": True}))
+        self.assertEqual(self.post("/api/changes/notify", {"on": True}), (200, {"notify": True}))
+        self.assertTrue(json.loads(self.request("/api/changes")[2])["notify"])
+        self.assertEqual(self.post("/api/changes/notify", {"on": False}), (200, {"notify": False}))
+        self.assertEqual(self.post("/api/changes/notify", {"on": "yes"})[0], 400)
+
+
 class QuitTests(ServerBase):
     def test_quit_needs_confirmation(self):
         stopped = []

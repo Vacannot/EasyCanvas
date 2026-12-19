@@ -99,6 +99,7 @@ function renderSettings() {
       st.setup?.token_from_env ? el("p", { class: "muted" }, "The token comes from the CANVAS_TOKEN environment variable.")
         : el("p", {}, button("Use a new token", () => { state.status.setup.needed = "new"; renderSetup(); }))),
     aiSettings(),
+    whatsNewSettings(),  // changes.js
     appearance(),
     el("section", {},
       el("h2", {}, "Keyboard shortcuts"),

@@ -104,8 +104,11 @@ async function load() {
   state.status = await api("/api/status");
   if (setupNeeded()) { route(); return; }
   const since = new Date(Date.now() - 14 * 86400000).toISOString();
-  const [c, t, a, u, h] = await Promise.all([api("/api/courses"), api("/api/tasks"),
-    api(`/api/announcements?since=${encodeURIComponent(since)}&limit=20`), api("/api/updated"), api("/api/hidden")]);
+  const [c, t, a, u, h, ch] = await Promise.all([api("/api/courses"), api("/api/tasks"),
+    api(`/api/announcements?since=${encodeURIComponent(since)}&limit=20`), api("/api/updated"), api("/api/hidden"),
+    api("/api/changes")]);
+  state.changes = ch.changes;
+  state.notifyChanges = ch.notify;
   state.courses = c.courses;
   state.tasks = t.tasks;
   state.announcements = a.announcements;

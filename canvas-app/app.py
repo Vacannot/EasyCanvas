@@ -28,6 +28,7 @@ from urllib.parse import quote
 
 import ai
 import ai_files
+import changes
 import content
 import filetext
 import zipnames
@@ -652,6 +653,8 @@ class App:
             "/api/update/install": api_update_install, "/api/quit": api_quit}
     GET.update(ai_files.GET)    # the per-course AI work (ai_files.py)
     POST.update(ai_files.POST)
+    GET.update(changes.GET)     # what's new since you last looked (changes.py)
+    POST.update(changes.POST)
 
     # ---------- "Download all material…" on a task page ----------
     # The one bulk download the user allows (2026-12-19): files listed for ONE task, picked by the user in a
@@ -774,6 +777,9 @@ def main(argv=None):
 
     cache = Cache(settings.DB_PATH)
     syncer = Syncer(cache, settings.canvas, settings.BASE_URL)
+    # a notification about what the sync found (if switched on in Settings), off the sync's thread
+    syncer.after_sync = lambda since: threading.Thread(target=changes.after_sync, args=(cache, since),
+                                                       name="notify", daemon=True).start()
     files = Files(cache, settings.canvas, settings.DATA_DIR)
     app = App(cache, syncer, args.port, files, settings.BASE_URL, Groups(cache, settings.canvas),
               Quizzes(cache, settings.canvas, None), Updater())

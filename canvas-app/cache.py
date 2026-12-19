@@ -9,6 +9,7 @@ import re
 import sqlite3
 import time
 
+import changes
 import content
 
 SCHEMA = """
@@ -274,6 +275,17 @@ CREATE TABLE IF NOT EXISTS file_search_done (  -- which version of each download
     version  TEXT NOT NULL,                 -- see download_version
     chars    INTEGER NOT NULL               -- how much text it had (0: none we can read)
 );
+CREATE TABLE IF NOT EXISTS changes (    -- what syncs found changed in Canvas (changes.py), kept across syncs
+    id          INTEGER PRIMARY KEY,
+    course_id   INTEGER NOT NULL,
+    kind        TEXT NOT NULL,          -- grade, comment, announcement, file_updated, file_new, task, due
+    item_id     TEXT NOT NULL,          -- task, announcement or file id
+    title       TEXT NOT NULL,
+    info        TEXT,                   -- JSON: details per kind (old and new due date, score …)
+    at          REAL NOT NULL,          -- when the sync found it
+    seen        INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS changes_by_seen ON changes (seen, at);
 CREATE TABLE IF NOT EXISTS state (
     key     TEXT PRIMARY KEY,
     value   TEXT
@@ -430,6 +442,7 @@ class Cache:
         """Replace everything stored about one course, in one transaction. data: the dict sync.fetch_course
         returns (lists of rows per table, and notes)."""
         with self.connect() as db:
+            changes.record(db, course_id, data)  # what's new since the last sync, before the old rows go
             for table in COURSE_TABLES:
                 db.execute(f"DELETE FROM {table} WHERE course_id = ?", (course_id,))
             for table in COURSE_TABLES:
