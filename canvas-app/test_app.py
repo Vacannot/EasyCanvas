@@ -711,6 +711,32 @@ class RelevanceTests(unittest.TestCase):
         self.assertIn("“Säkerhet”", names["Säkerhet.pdf"]["reasons"][0], "reasons quote the name as written")
 
 
+    def test_same_folder(self):
+        """GitHub issue 1: the lab's zips sit in the same Canvas folder as the lab instructions, with no other clue."""
+        task = {"id": 100, "name": "Inl. uppg. 3", "due_at": None, "quiz_id": None, "discussion_id": None}
+        g = self.graph()
+        def file(i, name, folder):
+            return {"id": i, "name": name, "folder": folder, "size": 1, "content_type": "", "created_at": None,
+                    "updated_at": None, "modified_at": None, "locked": 0}
+        g["files"][0]["folder"] = "02 Lab"  # "Uppgift 3.pdf", found through the linked page
+        g["files"] += [file(20, "MatlabAndSimulink.zip", "02 Lab"), file(21, "ReportsTemplates.zip", "02 Lab")]
+        g["files"] += [file(30 + i, f"Other {i}.pdf", "Big folder") for i in range(25)]
+        g["files"][1]["folder"] = "Big folder"
+        out = relevance.suggest(task, g, wide=True)
+        maybe = {c["name"]: c for c in out["maybe"]}
+        self.assertIn("MatlabAndSimulink.zip", maybe)
+        self.assertIn("“02 Lab”", maybe["ReportsTemplates.zip"]["reasons"][0])
+        self.assertFalse(any(c["name"].startswith("Other") for c in out["all"]), "big folders say nothing")
+        g["files"][0]["folder"] = ""
+        self.assertNotIn("MatlabAndSimulink.zip", {c["name"] for c in relevance.suggest(task, g, wide=True)["all"]},
+                         "nor does the top level")
+
+    def test_ai_sees_the_folder(self):
+        import ai
+        prompt, _ = ai.build_prompt({"name": "Lab 2"}, "", [{"type": "file", "name": "x.zip", "folder": "02 Lab",
+                                                              "reasons": [], "score": 15}])
+        self.assertIn("folder: 02 Lab", prompt)
+
 class FileTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -27,6 +27,7 @@ NAME_MAX = 30
 NUMBER_MATCH = 15
 NUMBER_CLASH = -15
 RECENT = 8
+SAME_FOLDER = (15, 10)  # same Canvas folder as a file already found: small folder (up to 8 files), up to 20; bigger: 0
 
 MAIN = 25     # points needed for the main list
 MAYBE = 10    # and for "maybe related"
@@ -245,6 +246,25 @@ def suggest(task, graph, wide=False):
                             ("page", other["page_url"]) if other["type"] == "Page" else (None, None)
                 points = NEXT_TO_LINKED if len(items) <= 25 or any(x["type"] == "SubHeader" for x in items) else NEXT_TO_LINKED // 2
                 add(cand(kind, key), points, f"Next to “{page_title}”, which the task links to")
+
+    # 3c: in the same Canvas folder as a file that's already well found (lab instructions next to the lab's zips).
+    # Only small folders count: the top level and big dumping folders say nothing.
+    folder_of = {f["id"]: (f.get("folder") or "") for f in graph["files"]}
+    in_folder = {}
+    for f in graph["files"]:
+        in_folder.setdefault(folder_of[f["id"]], []).append(f["id"])
+    anchors = {}
+    for (kind, key), c in list(cands.items()):
+        folder = folder_of.get(key) if kind == "file" else None
+        if folder and c["score"] >= MAIN and len(in_folder[folder]) <= 20:
+            anchors.setdefault(folder, c["name"])
+    for folder, anchor_name in anchors.items():
+        points = SAME_FOLDER[0] if len(in_folder[folder]) <= 8 else SAME_FOLDER[1]
+        for file_id in in_folder[folder]:
+            c = cand("file", file_id)
+            if c is not None and c["name"] != anchor_name:
+                short = anchor_name if len(anchor_name) <= 50 else anchor_name[:48] + "…"
+                add(c, points, f"In the same folder as “{short}”: “{folder}”")
 
     # 4: names. Rare shared words count for more (idf over all names in the course).
     t_words, t_nums, t_years = tokens(task["name"])

@@ -236,6 +236,12 @@ _Last updated: 2026-12-19_
 - **Rename a course (2026-12-19):** "Rename…" on the course page; the name lives in `course_nicknames` (kept across
   syncs) and the view `named_courses` (rebuilt at each start) gives every read query `name` = your name or Canvas's,
   plus `canvas_name` and `nickname`. `POST /api/rename` ("" goes back to Canvas's name). Only in the app.
+- **GitHub issue #1 (2026-12-19), AI missed files in the lab's folder:** `relevance.py` rule 3c gives files in the same
+  Canvas folder as a file scoring ≥ MAIN 15 points (≤ 8 files) or 10 (≤ 20); the top level and bigger folders give
+  nothing (25 of 217 real tasks gain suggestions, nearly all in "maybe"). This also puts them among "Rank with AI"'s
+  candidates, which only ever sees what the rules found. AI candidate lines now include `folder:`. `ai_files.MIN_SCORE`
+  5 (the AI's "maybe" is kept; it shows in the Maybe related drawer). Not done: reading file contents (needs a
+  decision: PDF text needs a package, and the AI privacy note promises files are never sent).
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

@@ -487,6 +487,8 @@ def build_prompt(task, description, candidates):
         bits = [cid, "file" if c["type"] == "file" else "page", c["name"]]
         if c.get("modules"):
             bits.append("module: " + "; ".join(c["modules"][:2]))
+        if c.get("folder"):
+            bits.append("folder: " + c["folder"])
         if c.get("reasons"):
             bits.append("found because: " + "; ".join(c["reasons"][:2]))
         if c.get("excerpt"):
@@ -550,6 +552,7 @@ def merge(candidates, ids, ranking, rule_main):
         row = dict(c, ai_score=score, ai_reason=reason)
         row.pop("excerpt", None)
         row.pop("modules", None)
+        row.pop("folder", None)
         if score is not None and score >= AI_MAIN:
             main.append(row)
         elif (score is not None and score >= AI_MAYBE) or c["score"] >= rule_main:

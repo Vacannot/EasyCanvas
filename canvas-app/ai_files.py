@@ -34,7 +34,7 @@ MAX_TASKS = 80          # tasks sent per course (the ones due soonest and most r
 MAX_FILES = 200         # files per question; bigger courses are asked in several parts
 MAX_CHARS = 12000       # characters of file lines per question (command-line tools get the prompt as text)
 MAX_DESC = 300          # characters of a task's description, when the user agrees to send them
-MIN_SCORE = 6           # links the AI is less sure about than this are not kept
+MIN_SCORE = 5           # the AI's "maybe" and up are kept (they show under "Maybe related"); below is dropped
 ANSWER_TTL = 30 * 86400
 
 SYSTEM = (

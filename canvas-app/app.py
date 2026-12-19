@@ -334,6 +334,7 @@ class App:
         graph = self.cache.course_graph(task["course_id"])
         material = relevance.suggest(task, graph, wide=True)
         modules = {m["id"]: m["name"] for m in graph["modules"]}
+        folders = {f["id"]: f.get("folder") or "" for f in graph["files"]}
         where = {}
         for it in graph["items"]:
             key = ("file", it["content_id"]) if it["type"] == "File" else ("page", it["page_url"]) if it["type"] == "Page" else None
@@ -352,6 +353,8 @@ class App:
                 c["excerpt"] = text[:ai.MAX_EXCERPT] + ("…" if len(text) > ai.MAX_EXCERPT else "")
             else:
                 c["downloaded"] = c["id"] in downloads
+                if folders.get(c["id"]):
+                    c["folder"] = folders[c["id"]]
         return cands
 
     def api_rank(self, query, body=None):
