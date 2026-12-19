@@ -71,6 +71,7 @@ class Updater:
         self.state = {"checking": False, "checked_at": None, "available": False, "error": None,
                       "latest": None, "notes": [], "behind": None}
         self._lock = threading.Lock()
+        self._current = None
 
     # ---------- what's installed ----------
     def is_git(self):
@@ -79,13 +80,21 @@ class Updater:
     def _git(self, *args, timeout=120):
         env = dict(os.environ, GIT_TERMINAL_PROMPT="0")
         env.pop("CANVAS_TOKEN", None)
-        r = self.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, timeout=timeout, env=env)
+        # CREATE_NO_WINDOW: started from the windowless app (pythonw), git would otherwise flash a console window
+        r = self.run(["git", "-C", str(self.root), *args], capture_output=True, text=True, timeout=timeout, env=env,
+                     stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode != 0:
             raise UpdateError((r.stderr or r.stdout or "git failed").strip().splitlines()[-1][:300])
         return r.stdout.strip()
 
     def current(self):
-        """{"commit", "date", "how"}: the installed version, as far as it's known."""
+        """{"commit", "date", "how"}: the installed version, as far as it's known. Looked up once (the page asks on
+        every load); an install forgets it, and the app restarts after one anyway."""
+        if self._current is None:
+            self._current = self._look_up_current()
+        return dict(self._current)
+
+    def _look_up_current(self):
         if self.is_git():
             try:
                 return {"commit": self._git("rev-parse", "HEAD", timeout=10),
@@ -158,6 +167,7 @@ class Updater:
             self._install_git()
         else:
             self._install_zip(latest)
+        self._current = None
         return self.current()
 
     def _install_git(self):

@@ -272,6 +272,11 @@ _Last updated: 2026-12-19_
   has `ask(text, {ok, danger})` (resolves true/false; Esc and a click outside are Cancel; with `danger` the OK button is
   red and Cancel has the focus) and `tell(text)`, both a `<dialog class="app-dialog">`; the text's first paragraph is
   the heading. `PageTests.test_no_browser_popups` fails if `confirm`/`alert`/`prompt` comes back in `web/js`.
+- **No flashing console windows (2026-12-19, reported by the user):** the page asks `/api/update` on every load, and in a
+  git clone `Updater.current()` ran git twice; from the windowless app (pythonw) each run opened a console for a moment.
+  Git now runs with `CREATE_NO_WINDOW` and stdin closed, and the version is looked up once per start (forgotten after an
+  install). Anything new that starts a program from the app needs `creationflags=CREATE_NO_WINDOW` on Windows too
+  (`ai.py` and `launch.py` already do).
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.

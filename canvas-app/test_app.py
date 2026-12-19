@@ -2122,6 +2122,25 @@ class UpdateTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_git_runs_hidden_and_once(self):
+        """The page asks for the version on every load. From the windowless app each git run used to flash a console
+        window, so git runs without one, and the version is looked up once per start."""
+        import subprocess
+        import updates
+        (self.root / ".git").mkdir()
+        calls = []
+
+        def fake_run(args, **kw):
+            calls.append(kw)
+            return mock.Mock(returncode=0, stdout=self.OLD if "rev-parse" in args else "2026-12-19T10:00:00+01:00", stderr="")
+        u = updates.Updater(root=self.root, get=lambda *a, **k: b"", run=fake_run)
+        with mock.patch.object(updates.shutil, "which", lambda name: "git"):
+            for _ in range(5):
+                self.assertEqual(u.current()["commit"], self.OLD)
+        self.assertEqual(len(calls), 2, "rev-parse and log, once")
+        self.assertTrue(all(kw.get("creationflags") == getattr(subprocess, "CREATE_NO_WINDOW", 0) for kw in calls))
+        self.assertTrue(all(kw.get("stdin") is subprocess.DEVNULL for kw in calls))
+
     def zip_bytes(self, files):
         import io, zipfile
         buf = io.BytesIO()
