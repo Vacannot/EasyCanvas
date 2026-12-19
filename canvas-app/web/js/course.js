@@ -74,10 +74,23 @@ function renderPagesTab(m, course) {
     p.locked ? el("span", { class: "muted" }, " · locked") : null)));
 }
 
+function fileRow(f, withFolder) {
+  return el("tr", { class: f.locked ? "muted" : null },
+    el("td", {}, el("a", { href: `#/file/${f.id}` }, f.name),
+       f.updated ? el("span", { class: "badge s-updated" }, "updated") : null),
+    withFolder ? el("td", { class: "muted nowrap" }, f.folder || "Top folder") : null,
+    el("td", { class: "num" }, f.downloaded ? "downloaded" : ""),
+    el("td", { class: "num" }, fmtSize(f.size)),
+    el("td", { class: "num", title: f.updated_at || "" }, fmtDay(f.modified_at || f.updated_at)));
+}
+
 function renderFilesTab(m, course) {
   if (!m.files.length) return el("p", { class: "empty" }, "No files in this course.");
   const onlyDownloaded = state.onlyDownloaded;
-  const files = onlyDownloaded ? m.files.filter((f) => f.downloaded) : m.files;
+  const shown = onlyDownloaded ? m.files.filter((f) => f.downloaded) : m.files;
+  // files a teacher has locked can't be opened yet: kept out of the way, in a closed drawer at the top
+  const locked = shown.filter((f) => f.locked);
+  const files = shown.filter((f) => !f.locked);
   const byFolder = new Map();
   for (const f of files) {
     const key = f.folder || "";
@@ -87,15 +100,14 @@ function renderFilesTab(m, course) {
   const count = m.files.filter((f) => f.downloaded).length;
   return [
     el("div", { class: "toolbar" }, toggle(`Only downloaded (${count})`, "onlyDownloaded")),
-    files.length ? null : el("p", { class: "empty" }, "No downloaded files in this course yet."),
+    locked.length ? el("details", { class: "locked-files" },
+      el("summary", {}, `Locked files (${locked.length})`, el("span", { class: "muted" }, " · Canvas doesn't let you open these yet")),
+      scrollBox("Locked files", el("table", { class: "files" }, el("tbody", {}, locked.map((f) => fileRow(f, true)))))) : null,
+    shown.length ? null : el("p", { class: "empty" }, "No downloaded files in this course yet."),
+    shown.length && !files.length ? el("p", { class: "empty" }, "Every file here is locked for now.") : null,
     [...byFolder].map(([folder, list]) => el("section", {},
       el("h2", {}, folder || "Top folder", el("span", { class: "muted" }, ` (${list.length})`)),
-      scrollBox(`Files in ${folder || "the top folder"}`, el("table", { class: "files" }, el("tbody", {}, list.map((f) => el("tr", { class: f.locked ? "muted" : null },
-        el("td", {}, el("a", { href: `#/file/${f.id}` }, f.name), f.locked ? " (locked)" : "",
-           f.updated ? el("span", { class: "badge s-updated" }, "updated") : null),
-        el("td", { class: "num" }, f.downloaded ? "downloaded" : ""),
-        el("td", { class: "num" }, fmtSize(f.size)),
-        el("td", { class: "num", title: f.updated_at || "" }, fmtDay(f.modified_at || f.updated_at))))))))),
+      scrollBox(`Files in ${folder || "the top folder"}`, el("table", { class: "files" }, el("tbody", {}, list.map((f) => fileRow(f, false))))))),
   ];
 }
 
