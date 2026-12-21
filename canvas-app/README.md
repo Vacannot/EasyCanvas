@@ -7,12 +7,17 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   discussions …, with your status and grade), modules, pages, files (name, size, date, folder: not the
   files themselves), announcements, the syllabus, quizzes, discussions and groups. Sync runs once when the app starts and whenever you press **Sync**.
   After the first time it takes about 15 seconds: only what may have changed is fetched again.
-- **Upcoming.** Every open task across your current courses: overdue or missing first, then the next 7
-  days, later, and tasks with no due date. Above them, files Canvas has updated since you downloaded them;
-  below them, the last 14 days of announcements. You can hide tasks and courses that don't apply to you
-  (only in the app, never in Canvas). At the top, **What's new since you last looked**: new grades and
+- **Everything side by side.** Your courses, the task list, the task and its documents are on one screen. The task list
+  stays beside every page: overdue, the next 7 days, later, and tasks with no due date. Tasks overdue for over two
+  weeks and finished ones are folded away at the bottom. Open a course and the list shows only its tasks. You can
+  hide tasks and courses that don't apply to you (only in the app, never in Canvas).
+- **Swap between documents.** On a task, its files and pages are tabs at the right. Swapping keeps your place in each
+  one, and links in the task's text open there too. "More room" makes that side bigger. Keys: `[` and `]` for the
+  previous or next document, `j` and `k` for the next or previous task. In a small window, files open as their own page.
+- **Upcoming.** The one task to do next, with the documents it needs. Then **New since you last looked**: new grades and
   teacher comments, new announcements, new or updated files, new tasks and moved deadlines, found by the
-  syncs; "Mark as seen" clears it. Settings → What's new can also show a notification after a sync.
+  syncs; "Mark as seen" clears it. Settings → What's new can also show a notification after a sync. Then
+  files Canvas has changed since you downloaded them, and the last 14 days of announcements.
 - **Task page.** The description, rubric, your hand-in, grade and teacher comments, and **material for this
   task**: the files and pages that belong to it, each with the reason it was picked (linked from the task,
   same part of the module, matching name …). **Download all material…** fetches the task's files in one go,
@@ -39,7 +44,7 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   open a result; "This course only" narrows it down.
 - **Grades.** Every task with your score, and the course total where the course shows it (Canvas's own
   number, counting only graded tasks).
-- **Course pages.** The same tabs for every course: Tasks, Modules, Pages, Files, Announcements and
+- **Course pages.** The same tabs for every course: Overview, Modules, Pages, Files, Announcements and
   People, plus Syllabus, Quizzes, Discussions and Groups when the course has them.
   Many Chalmers courses hide the Files area and the Pages list; the app then lists the files and pages
   linked from the course's modules.

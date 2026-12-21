@@ -260,14 +260,12 @@ async function renderReview(q, attempt, into) {
     el("div", { class: "quiz-review" },
       el("h3", {}, `Attempt ${attempt}: your answers`),
       el("p", { class: "muted" }, notes.join(" "), " ", outLink(q.html_url, "Open in Canvas")),
-      noTexts ? scrollBox(`Attempt ${attempt}`, el("table", { class: "grades-table" },
-        el("thead", {}, el("tr", {}, el("th", {}, "Question"), el("th", {}, "Result"), el("th", { class: "num" }, "Points"))),
-        el("tbody", {}, qs.map((x, i) => {
-          const [cls, text] = VERDICT[String(x.correct)] || [];
-          return el("tr", {}, el("td", {}, `Question ${i + 1}`),
-            el("td", {}, text ? el("span", { class: `verdict ${cls}` }, text) : "–"),
-            el("td", { class: "num" }, x.earned !== null && x.earned !== undefined ? num(x.earned) : "–"));
-        }))))
+      noTexts ? dataTable(`Attempt ${attempt}`, ["Question", "Result", ["Points", "num"]], qs.map((x, i) => {
+        const [cls, text] = VERDICT[String(x.correct)] || [];
+        return el("tr", {}, el("td", {}, `Question ${i + 1}`),
+          el("td", {}, text ? el("span", { class: `verdict ${cls}` }, text) : "–"),
+          el("td", { class: "num" }, x.earned !== null && x.earned !== undefined ? num(x.earned) : "–"));
+      }))
         : qs.map((question, i) => reviewQuestion(question, i, noAnswers)),
       el("p", {}, button("Close", () => fill(into)))));
   into.scrollIntoView({ behavior: "smooth", block: "start" });

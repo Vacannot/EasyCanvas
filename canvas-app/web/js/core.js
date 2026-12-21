@@ -7,12 +7,13 @@
 
 const state = {
   courses: [], tasks: [], announcements: [], updated: [], hidden: { tasks: [], courses: [] },
-  material: {}, showDone: false, showHidden: false, onlyDownloaded: false, wasSyncing: false,
+  material: {}, scope: null, showHidden: false, onlyDownloaded: false, wasSyncing: false,
   status: null, // the last /api/status answer
+  // scope: the course whose tasks the list shows (list.js), or null for all current courses
   changes: [], notifyChanges: false, // what's new since you last looked (changes.js)
 };
 
-const TABS = [["tasks", "Tasks"], ["modules", "Modules"], ["pages", "Pages"], ["files", "Files"],
+const TABS = [["tasks", "Overview"], ["modules", "Modules"], ["pages", "Pages"], ["files", "Files"],
               ["quizzes", "Quizzes"], ["discussions", "Discussions"], ["news", "Announcements"], ["syllabus", "Syllabus"],
               ["groups", "Groups"], ["people", "People"]];
 // shown only when the course has some (known once its material has loaded)
@@ -139,9 +140,12 @@ function contentFrame(html, empty) {
   frame.addEventListener("load", () => {
     const doc = frame.contentDocument;
     if (!doc) return;
-    doc.addEventListener("click", (e) => fileLinkClick(e));  // file links open beside the page (files.js)
+    doc.addEventListener("click", (e) => docLinkClick(e));  // file links open in the document pane (docs.js)
     // the content's own height (scrollHeight is never less than the frame, so short texts never shrank)
-    const fit = () => { frame.style.height = `${Math.ceil(doc.documentElement.getBoundingClientRect().height) + 4}px`; };
+    const fit = () => {
+      if (!frame.offsetParent) return;  // in a document tab that isn't shown: it's measured again when it is
+      frame.style.height = `${Math.ceil(doc.documentElement.getBoundingClientRect().height) + 4}px`;
+    };
     fit();
     new ResizeObserver(fit).observe(doc.body);
   });

@@ -2393,6 +2393,28 @@ class PageTests(unittest.TestCase):
                     found.append(f"{js.name}:{n}")
         self.assertEqual(found, [], "use ask() / tell() from core.js")
 
+    def test_every_script_is_loaded(self):
+        """A script missing from index.html (or loaded in the wrong order) only fails once someone opens that view."""
+        web = Path(__file__).parent / "web"
+        loaded = re.findall(r'<script src="js/([\w.]+)"', (web / "index.html").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(loaded), sorted(p.name for p in (web / "js").glob("*.js")))
+        self.assertEqual((loaded[0], loaded[1], loaded[-1]), ("theme.js", "core.js", "main.js"))
+
+    def test_window_widths_agree(self):
+        """The widths where the panes change are written in the stylesheet and in the scripts."""
+        web = Path(__file__).parent / "web"
+        css, docs, main = [(web / p).read_text(encoding="utf-8") for p in ("style.css", "js/docs.js", "js/main.js")]
+        self.assertIn("@media (max-width: 999px)", css)
+        self.assertIn("(min-width: 1000px)", docs)
+        self.assertIn("(max-width: 1299px)", main)
+
+    def test_colours_only_in_tokens(self):
+        """Colours come from tokens.css, so the light and dark looks stay consistent (white behind pictures aside)."""
+        web = Path(__file__).parent / "web"
+        for name in ("style.css", "content.css"):
+            found = set(re.findall(r"#[0-9a-fA-F]{3,8}\b", (web / name).read_text(encoding="utf-8")))
+            self.assertLessEqual(found, {"#fff"}, name)
+
 
 class DeleteDownloadsTests(ServerBase):
     def test_list_and_delete(self):

@@ -35,9 +35,9 @@ function changeDetail(c) {
   return "";
 }
 
-// the box at the top of Upcoming: unseen changes grouped by course, with one "Mark as seen"
-function whatsNewSection() {
-  const list = state.changes || [];
+// on the overview: unseen changes (of one course, or grouped by course), with one "Mark as seen"
+function whatsNewSection(courseId) {
+  const list = (state.changes || []).filter((c) => !courseId || c.course_id === courseId);
   if (!list.length) return null;
   const byCourse = new Map();
   for (const c of list) {
@@ -46,18 +46,18 @@ function whatsNewSection() {
   }
   return el("section", { class: "whats-new", "aria-labelledby": "whats-new-title" },
     el("div", { class: "whats-new-head" },
-      el("h2", { id: "whats-new-title" }, `What's new since you last looked (${list.length})`),
+      el("h2", { id: "whats-new-title" }, `New since you last looked (${list.length})`),
       action("Mark as seen", async () => {
         await post("/api/changes/seen", { ids: list.map((c) => c.id) });
-        state.changes = [];
+        const seen = new Set(list.map((c) => c.id));
+        state.changes = state.changes.filter((c) => !seen.has(c.id));
         route();
       })),
-    [...byCourse].map(([courseId, g]) => el("div", { class: "whats-new-course" },
-      el("h3", {}, el("a", { href: `#/course/${courseId}` }, g.name)),
-      el("ul", { class: "items" }, g.items.map((c) => el("li", {},
-        el("span", { class: `kind change-${c.kind}` }, CHANGE_TEXT[c.kind] || c.kind),
-        el("a", { href: changeLink(c) }, c.title),
-        changeDetail(c) ? el("span", { class: "muted" }, ` · ${changeDetail(c)}`) : null))))));
+    [...byCourse].map(([id, g]) => el("div", { class: "whats-new-course" },
+      courseId ? null : el("h3", {}, el("a", { href: `#/course/${id}` }, g.name)),
+      rows(g.items.map((c) => row({ title: c.title, href: changeLink(c),
+        meta: [el("span", { class: `change-${c.kind}` }, CHANGE_TEXT[c.kind] || c.kind),
+               changeDetail(c) ? el("span", {}, changeDetail(c)) : null] }))))));
 }
 
 // Settings: a notification from the system after a sync finds something new (off by default)
@@ -73,7 +73,7 @@ function whatsNewSettings() {
       msg.textContent = err.message;
     }
   } });
-  return el("section", {}, el("h2", {}, "What's new"),
+  return section("What's new",
     el("p", {}, "After each sync, Upcoming shows what changed in Canvas: new grades and comments, announcements, new and updated files, new tasks and moved due dates."),
     el("p", {}, box, " ", el("label", { for: "notify-changes" }, "Also show a notification from the system when a sync finds something new"), " ", msg));
 }

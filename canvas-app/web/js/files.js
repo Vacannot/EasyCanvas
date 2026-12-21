@@ -2,35 +2,37 @@
 // files.js: A file's page and what it shows (PDF, pictures, text, Office files, zips).
 
 // ---------- files ----------
-// into: where to draw it, the main view (its own page, #/file/<id>) or the side panel (sideBody()).
+// into: where to draw it, the main view (its own page, #/file/<id>) or a panel in the document pane (docs.js).
 async function renderFile(id, into) {
-  const inSide = Boolean(into);
+  const inPane = Boolean(into);
   const box = into || main();
-  fill(box, el("p", { class: "muted" }, "Loading…"));
+  fill(box, loading());
   let f;
   try {
     f = await api(`/api/file?id=${id}`);
   } catch (e) {
-    fill(box, el("p", { class: "error" }, e.message));
+    fill(box, failed(e.message));
     return;
   }
-  if (inSide ? side.fileId !== id : location.hash !== `#/file/${id}`) return;  // something else was opened meanwhile
-  if (f.course_id && !inSide) renderCourses(f.course_id);
+  if (inPane ? !into.isConnected : location.hash !== `#/file/${id}`) return;  // something else was opened meanwhile
+  if (inPane) nameDoc({ type: "file", id }, f.name);
+  else if (f.course_id) renderCourses(f.course_id);
   const dl = f.download;
   const fetchIt = async () => {
     await post("/api/download", { file_id: id });
     delete state.material[f.course_id];
     state.updated = (await api("/api/updated")).files;
     renderFile(id, into);
+    refreshTaskMaterial();  // tasks.js: the list says what's downloaded
   };
-  let actions;
+  let actions, first = null;
   if (f.locked && !dl) {
     actions = [el("span", { class: "muted" }, "Locked in Canvas: it can't be downloaded yet.")];
   } else if (!dl || !dl.present) {
     actions = [action(dl ? "Download again" : "Download", fetchIt, "primary")];
   } else if (f.updated) {
-    actions = [action("Get the new version", fetchIt, "primary"),
-               el("span", { class: "muted" }, "Your copy stays: it's kept next to the new one.")];
+    first = action("Get the new version", fetchIt, "primary");
+    actions = [el("span", { class: "muted" }, "Your copy stays: it's kept next to the new one.")];
   } else {
     actions = [];
   }
@@ -44,25 +46,33 @@ async function renderFile(id, into) {
           (dl.old_copies ? ` and the ${dl.old_copies} older cop${dl.old_copies > 1 ? "ies" : "y"} kept of it` : ""))) return;
       delete state.material[f.course_id];
       renderFile(id, into);
+      refreshTaskMaterial();
     }, "link"));
   }
   if (f.canvas_url) actions.push(outLink(f.canvas_url, "Open in Canvas"));
-  fill(box,
-    f.course_name ? el("div", { class: "crumbs" }, el("a", { href: `#/course/${f.course_id}/files` }, f.course_name),
-                       f.folder ? ` / ${f.folder}` : "") : null,
-    el(inSide ? "h2" : "h1", { class: inSide ? "side-title" : null }, f.name, f.updated ? el("span", { class: "badge s-updated" }, "updated in Canvas") : null),
-    el("div", { class: "facts" },
-      f.size !== null ? el("span", {}, fmtSize(f.size)) : null,
-      f.modified_at || f.updated_at ? el("span", {}, `Changed ${fmtDay(f.modified_at || f.updated_at)}`) : null,
-      dl ? el("span", {}, `Downloaded ${fmtDay(new Date(dl.fetched_at * 1000).toISOString())}`) : null,
-      dl && dl.old_copies ? el("span", {}, `${dl.old_copies} older cop${dl.old_copies > 1 ? "ies" : "y"} kept`) : null),
-    el("div", { class: "toolbar" }, actions),
-    dl && dl.present ? await filePreview(id, dl.kind) : el("p", { class: "empty" }, dl ? "The downloaded copy is missing from the data folder." : "Download the file to read it here."));
+  const badge = f.updated ? el("span", { class: "badge s-updated" }, "updated in Canvas") : null;
+  const facts = [
+    f.size !== null ? el("span", {}, fmtSize(f.size)) : null,
+    f.modified_at || f.updated_at ? el("span", {}, `Changed ${fmtDay(f.modified_at || f.updated_at)}`) : null,
+    dl ? el("span", {}, `Downloaded ${fmtDay(new Date(dl.fetched_at * 1000).toISOString())}`) : null,
+    dl && dl.old_copies ? el("span", {}, `${plural(dl.old_copies, "older copy", "older copies")} kept`) : null];
+  const present = dl && dl.present;
+  // beside a task the document needs the height: its facts and buttons are folded away
+  const head = inPane && present ? [
+    viewHead({ title: f.name, level: "h2", badge, actions: [first] }),
+    disclosure("File details", { key: "file-details", cls: "file-details" }, el("div", { class: "facts" }, facts), el("div", { class: "toolbar" }, actions)),
+  ] : viewHead({
+      crumb: f.course_name && !inPane ? { href: `#/course/${f.course_id}/files`, text: f.course_name, after: f.folder ? ` / ${f.folder}` : "" } : null,
+      title: f.name, level: inPane ? "h2" : "h1",
+      badge, facts, actions: [first, ...actions],
+    });
+  fill(box, head,
+    present ? await filePreview(id, dl.kind) : dl ? empty("The downloaded copy is missing from the data folder.") : f.locked ? null : empty("Download the file to read it here."));
 }
 
 async function filePreview(id, kind) {
   const src = `/files/${id}/view`;
-  if (kind === "pdf") return el("iframe", { class: "pdf", src, title: "PDF" });
+  if (kind === "pdf") return el("iframe", { class: "pdf", src: `${src}#view=FitH`, title: "PDF" });
   if (kind === "image") return el("img", { class: "preview", src, alt: "" });
   if (kind === "text") {
     try {
@@ -92,7 +102,7 @@ async function zipPreview(id) {
     fill(viewer, el("h3", {}, entry.name.split("/").pop()), el("p", { class: "muted" }, "Loading…"));
     const src = `/files/${id}/zip/${entry.index}`;
     let body;
-    if (entry.kind === "pdf") body = el("iframe", { class: "pdf", src, title: entry.name });
+    if (entry.kind === "pdf") body = el("iframe", { class: "pdf", src: `${src}#view=FitH`, title: entry.name });
     else if (entry.kind === "image") body = el("img", { class: "preview", src, alt: "" });
     else if (entry.kind === "text") body = el("pre", { class: "text-file" }, await (await fetch(src)).text());
     else if (entry.kind === "office") {
@@ -104,59 +114,11 @@ async function zipPreview(id) {
   };
   return el("div", {},
     el("p", { class: "muted" }, `${r.entries.length} file${r.entries.length === 1 ? "" : "s"} in this zip:`),
-    el("ul", { class: "items zip-list" }, r.entries.map((e) => el("li", {},
-      ["pdf", "image", "text", "office"].includes(e.kind)
-        ? el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); open(e); } }, e.name)
-        : el("span", {}, e.name),
-      el("span", { class: "muted" }, ` · ${fmtSize(e.size)}`)))),
+    el("div", { class: "rows zip-list" }, r.entries.map((e) => row({
+      title: ["pdf", "image", "text", "office"].includes(e.kind) ? button(e.name, () => open(e), "link") : e.name,
+      right: el("span", { class: "muted" }, fmtSize(e.size)) }))),
     viewer);
 }
-
-// ---------- the side panel: a file next to the page you're on (wide windows) ----------
-const side = { fileId: null };
-const wideEnough = matchMedia("(min-width: 1100px)");
-
-function sideBody() { return document.querySelector("#side .side-body"); }
-
-// Opens a file link beside the current page when there's room; false means "follow the link as usual".
-function openBeside(id) {
-  if (!wideEnough.matches || location.hash.startsWith("#/file/") || setupNeeded()) return false;
-  const panel = document.getElementById("side");
-  side.fileId = id;
-  document.documentElement.style.setProperty("--header-h", `${document.querySelector("header").offsetHeight}px`);
-  fill(panel,
-    el("div", { class: "side-bar" },
-      el("a", { href: `#/file/${id}` }, "Open as page"),
-      button("Close", closeBeside)),
-    el("div", { class: "side-body" }));
-  panel.hidden = false;
-  document.body.classList.add("side-open");
-  renderFile(id, sideBody());
-  panel.querySelector(".side-bar button").focus({ preventScroll: true });
-  return true;
-}
-
-function closeBeside() {
-  const panel = document.getElementById("side");
-  if (panel.hidden) return;
-  const hadFocus = panel.contains(document.activeElement);
-  side.fileId = null;
-  panel.hidden = true;
-  fill(panel);
-  document.body.classList.remove("side-open");
-  if (hadFocus) main().focus({ preventScroll: true });
-}
-
-// A click on a link to a file (in the app, or inside a Canvas text frame): open it beside the page.
-function fileLinkClick(e) {
-  if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-  const a = e.target.closest && e.target.closest("a[href]");
-  if (!a || a.closest(".side-bar")) return;  // "Open as page" means its own page
-  const m = a && a.getAttribute("href").match(/^\/?#\/file\/(\d+)$/);
-  if (m && openBeside(Number(m[1]))) e.preventDefault();
-}
-document.addEventListener("click", fileLinkClick);
-wideEnough.addEventListener("change", () => { if (!wideEnough.matches) closeBeside(); });
 
 // Ask, then remove downloaded copies (they go to the Recycle Bin or Trash). Resolves to true when done.
 async function deleteDownloads(ids, what) {
