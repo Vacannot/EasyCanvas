@@ -1432,6 +1432,7 @@ class FakeAI:
         fake = self
         self.requests, self.reply, self.status, self.error = [], "", 200, ""
         self.then_status, self.stop_reason = 200, "end_turn"  # status after one error; Anthropic's stop reason
+        self.drop, self.refuse = False, {}  # {setting: what the service says about it}
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -1457,6 +1458,13 @@ class FakeAI:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.requests.append(("POST", self.path, dict(self.headers), body))
+                if fake.drop:  # hangs up without an answer
+                    self.close_connection = True
+                    return
+                refused = next((k for k in fake.refuse if k in body), None)
+                if refused:  # a model that doesn't take one of the settings
+                    self._answer(400, {"error": {"message": f"Unsupported parameter: '{refused}'. {fake.refuse[refused]}"}})
+                    return
                 if fake.status != 200:
                     self._answer(fake.status, {"error": {"message": fake.error}})
                     fake.status = fake.then_status
@@ -1672,8 +1680,8 @@ class AITests(ServerBase):
         ids = {"c1": {"type": "file", "id": 1, "name": "a", "score": 100, "reasons": []},
                "c2": {"type": "page", "url": "b", "name": "b", "score": 12, "reasons": []},
                "c3": {"type": "page", "url": "c", "name": "c", "score": 11, "reasons": []}}
-        ranking = ai.parse_ranking('[{"id": "c2", "score": "8", "reason": "  the   PM "}, {"id": "c3", "score": 2}]', ids)
-        self.assertEqual(ranking, [("c2", 8.0, "the PM"), ("c3", 2.0, "")])
+        ranking, whole = ai.parse_ranking('[{"id": "c2", "score": "8", "reason": "  the   PM "}, {"id": "c3", "score": 2}]', ids)
+        self.assertEqual((ranking, whole), ([("c2", 8.0, "the PM"), ("c3", 2.0, "")], True))
         merged = ai.merge(list(ids.values()), ids, ranking, relevance.MAIN)
         self.assertEqual([c["name"] for c in merged["main"]], ["b"])
         self.assertEqual([c["name"] for c in merged["maybe"]], ["a"], "a sure rule hit stays; a low one goes")
@@ -1877,7 +1885,7 @@ class AICourseTests(ServerBase):
         fid, file_id = next((k, i) for k, n in files.items() for i, m in names.items() if m == n and i not in listed)
         other = next(k for k in files if k != fid)
         self.ai.reply = json.dumps({"links": [
-            {"task": tid, "file": fid, "score": 9, "reason": "The instructions, filed under the wrong week."},
+            {"task": tid, "file": fid, "score": 7, "reason": "The instructions, filed under the wrong week."},
             {"task": tid, "file": other, "score": 4, "reason": "unsure"},      # too unsure: not kept
             {"task": "t99", "file": fid, "score": 10, "reason": "made up"},    # unknown ids: ignored
             {"task": tid, "file": "f999", "score": 10, "reason": "made up"}]})
@@ -1934,6 +1942,172 @@ class AICourseTests(ServerBase):
         source = Path(ai_files.__file__).read_text(encoding="utf-8")
         self.assertNotIn("read_token", source)
         self.assertNotIn("settings.canvas", source)
+
+
+class AIReviewTests(ServerBase):
+    """The bugs found when the AI code was looked through on 2026-12-21, and ranking with the links the AI found."""
+    KEY = AITests.KEY
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.ai = FakeAI()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.ai.close()
+        super().tearDownClass()
+
+    def setUp(self):
+        AICourseTests.setUp(self)
+        self.ai.drop, self.ai.refuse = False, {}
+        AITests.setup_fake(self)
+
+    def tearDown(self):
+        AITests.tearDown(self)
+
+    def material(self, task_id):
+        return json.loads(self.request(f"/api/task?id={task_id}")[2])["material"]
+
+    def test_saving_keeps_reading_files_on(self):
+        import ai
+        import ai_files
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        self.post("/api/ai/course/read-files", {"course_id": 1, "on": True, "confirm": True})
+        AITests.setup_fake(self)  # Save in Settings
+        self.assertTrue(ai_files.reads_files(1))
+        ai.agree()                # agreeing to rank
+        self.assertTrue(ai_files.reads_files(1))
+
+    def test_each_provider_has_its_own_saved_answers(self):
+        import ai
+        rows = [{"type": "file", "id": 1, "name": "a.pdf", "score": 30, "reasons": []}]
+        models = []
+        for provider in ("claude-code", "codex", "claude-code"):
+            ai.save_config(provider, model="")
+            tool = mock.Mock()
+            tool.chat.return_value = ('{"ranking": [{"id": "c1", "score": 9, "reason": "x"}]}', provider)
+            with mock.patch.object(ai, "client", lambda: tool):
+                _, info = ai.Ranker(self.cache).rank({"name": "T"}, "", [dict(r) for r in rows], relevance.MAIN)
+            models.append((info["model"], info["cached"]))
+        self.assertEqual(models, [("claude-code", False), ("codex", False), ("claude-code", True)])
+
+    def test_reading_answers(self):
+        import ai
+        import ai_files
+        ids = {"c1": {}, "c2": {}}
+        one = '{"id": "c1", "score": 9, "reason": "see [1] {x}"}'
+        c1 = ("c1", 9.0, "see [1] {x}")
+        for text, want in {
+            '{"ranking": []}': ([], True),                                       # nothing fits: an answer, not an error
+            "[]": ([], True),
+            f"[{one}]": ([c1], True),                                            # a bare list with one row
+            f'Here [as asked]:\n```json\n{{"ranking": [{one}]}}\n```\nDone {{ok}}.': ([c1], True),
+            f'{{"ranking": [{one}, {{"id": "c2", "sco': ([c1], False),           # cut off: the complete rows are used
+        }.items():
+            self.assertEqual(ai.parse_ranking(text, ids), want, text)
+        for text in ("no json", '{"ok": true}', "see [1]", '{"ranking": [{"id": "c9", "score": 9}]}'):
+            with self.assertRaises(ai.AIError, msg=text):
+                ai.parse_ranking(text, ids)
+        self.assertEqual(ai_files.parse_links('[{"task": "t1", "file": "f1", "score": 9}]', {"t1": 1}, {"f1": 2}), ([(1, 2, 9.0, "")], True))
+
+    def test_nothing_fits_is_shown_as_an_answer(self):
+        t = AITests.task_with_material(self)
+        self.ai.reply = '{"ranking": []}'
+        status, out = self.post("/api/rank", {"task_id": t["id"], "agree": True})
+        self.assertEqual((status, out["material"]["main"]), (200, []), out)
+
+    def test_cut_off_answers_are_not_saved(self):
+        t = AITests.task_with_material(self)
+        self.ai.reply = '{"ranking": [{"id": "c1", "score": 9, "reason": "x"}, {"id": "c2", "sc'
+        for _ in range(2):
+            status, out = self.post("/api/rank", {"task_id": t["id"], "agree": True})
+            self.assertEqual((status, out["cached"], len(out["material"]["main"])), (200, False, 1), out)
+
+    def test_models_that_refuse_settings(self):
+        self.ai.reply = '{"ok": true}'
+        self.ai.refuse = {"max_tokens": "Use 'max_completion_tokens' instead.", "temperature": "Only the default is supported."}
+        status, out = self.post("/api/ai/test", {})
+        self.assertEqual(status, 200, out)
+        body = self.ai.requests[-1][3]
+        self.assertNotIn("temperature", body)
+        self.assertGreater(body["max_completion_tokens"], 0)
+        self.assertEqual(len(self.ai.requests), 3)
+        self.ai.refuse = {"model": "No such model."}  # any other refusal: the message, and no endless asking
+        self.assertEqual(self.post("/api/ai/test", {})[0], 502)
+        self.assertEqual(len(self.ai.requests), 4)
+
+    def test_dropped_connection(self):
+        self.ai.drop = True
+        status, out = self.post("/api/ai/test", {})
+        self.assertEqual(status, 502, out)
+        self.assertIn("closed the connection", out["error"])
+
+    def test_big_courses_send_the_tasks_that_matter(self):
+        import ai_files
+        tasks = [{"id": i, "name": f"T{i}", "due_at": f"2026-{1 + i // 10:02}-{10 + i % 10}T00:00:00Z"} for i in range(100)]
+        tasks.append({"id": 100, "name": "No date", "due_at": None})
+        kept = [t["id"] for t in ai_files.nearest_tasks(tasks, 30, now="2026-10-01T00:00:00Z")]
+        # 90-99 are still to come and 100 has no date; then the ones due most recently, back to 71
+        self.assertEqual(kept, list(range(71, 101)), "in the order they came in")
+        self.assertEqual(ai_files.nearest_tasks(tasks[:5], 30), tasks[:5])
+
+    def test_stop_while_the_ai_works(self):
+        """Pressing Stop during a run: its answer isn't stored, and the parts that are left aren't sent."""
+        import ai
+        with self.cache.connect() as db:
+            db.execute("UPDATE course_info SET syllabus = '<p>All labs are mandatory to pass the course.</p>' WHERE course_id = 1")
+        asked = []
+
+        class SlowAI:
+            def chat(inner, system, prompt, max_tokens):
+                asked.append(prompt)
+                self.post("/api/ai/course", {"course_id": 1, "on": False})
+                if "Files:" in prompt:
+                    return '{"links": [{"task": "t1", "file": "f1", "score": 9, "reason": "x"}]}', "m"
+                return '{"tasks": [{"task": "t1", "label": "required", "quote": "All labs are mandatory"}]}', "m"
+        for path in ("/api/ai/course/run", "/api/ai/obligation/run"):
+            self.post("/api/ai/course", {"course_id": 1, "on": True})
+            with mock.patch.object(ai, "client", lambda: SlowAI()):
+                status, out = self.post(path, {"course_id": 1, "agree": True})
+            self.assertEqual(status, 409, out)
+            self.assertIn("You stopped the AI", out["error"])
+        self.assertEqual(len(asked), 2)
+        self.post("/api/ai/course", {"course_id": 1, "on": True})
+        self.assertEqual(self.cache.ai_links(1), [])
+        self.assertFalse([t for t in self.cache.tasks(1) if (t["obligation"] or {}).get("source") == "ai"])
+
+    def test_ranking_uses_the_links_the_ai_found(self):
+        import ai
+        task = AITests.task_with_material(self)
+        course = task["course_id"]
+        known = {c["id"] for c in relevance.suggest(dict(task), self.cache.course_graph(course), wide=True)["all"] if c["type"] == "file"}
+        new = [9001, 9002]
+        with self.cache.connect() as db:
+            for i in new:
+                db.execute("INSERT INTO files (id, course_id, name, locked) VALUES (?, ?, ?, 0)", (i, course, f"Zebra {i}.bin"))
+        self.addCleanup(lambda: self._drop_files(new))
+        self.assertFalse(known & set(new))
+        self.cache.save_ai_links(course, [(task["id"], 9001, 9, "The data for it"), (task["id"], 9002, 6, "Maybe the template")], "m")
+        self.assertEqual(self.material(task["id"])["ai"], [], "only on a course the AI works on")
+        self.post("/api/ai/course", {"course_id": course, "on": True})
+        m = self.material(task["id"])
+        self.assertIn(9001, [c.get("id") for c in m["main"]], "a sure match is in the main list")
+        self.assertEqual([c["id"] for c in m["ai"]], [9002], "an unsure one stays under Maybe related")
+        # both take part in the ranking, and are never lost by it
+        cands = self.app._ai_candidates(self.cache.task(task["id"]))
+        prompt, ids = ai.build_prompt(dict(task), "", cands)
+        self.assertIn("linked it to this task: The data for it", prompt)
+        cid = {c.get("id"): k for k, c in ids.items()}
+        self.ai.reply = json.dumps({"ranking": [{"id": cid[9002], "score": 10, "reason": "Best"}]})
+        status, out = self.post("/api/rank", {"task_id": task["id"], "agree": True})
+        self.assertEqual(status, 200, out)
+        self.assertEqual([c.get("id") for c in out["material"]["main"]], [9002])
+        self.assertIn(9001, [c.get("id") for c in out["material"]["maybe"]])
+
+    def _drop_files(self, ids):
+        with self.cache.connect() as db:
+            db.executemany("DELETE FROM files WHERE id = ?", [(i,) for i in ids])
 
 
 GOOD_TOKEN = "1234~" + "a" * 60
@@ -2291,7 +2465,7 @@ class AIObligationUnitTests(unittest.TestCase):
             {"task": "t9", "label": "required", "quote": "måste redovisa alla laborationer"},  # unknown task
             {"task": "t2", "label": "required", "quote": "måste redovisa alla laborationer"},  # second answer for t2
             {"task": "t1", "label": "maybe", "quote": "Duggorna ger bonuspoäng"}]})
-        got = ai_obligation.parse(reply, {"t1": 11, "t2": 12, "t3": 13}, sent)
+        got, _ = ai_obligation.parse(reply, {"t1": 11, "t2": 12, "t3": 13}, sent)
         self.assertEqual([(t, lb) for t, lb, _ in got], [(11, "required"), (12, "bonus")])
 
 
@@ -2392,6 +2566,61 @@ class PageTests(unittest.TestCase):
                 if re.search(r"(?<![.\w])(window\.)?(confirm|alert|prompt)\s*\(", code):
                     found.append(f"{js.name}:{n}")
         self.assertEqual(found, [], "use ask() / tell() from core.js")
+
+    def test_every_script_is_loaded(self):
+        """A script missing from index.html (or loaded in the wrong order) only fails once someone opens that view."""
+        web = Path(__file__).parent / "web"
+        loaded = re.findall(r'<script src="js/([\w.]+)"', (web / "index.html").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(loaded), sorted(p.name for p in (web / "js").glob("*.js")))
+        self.assertEqual((loaded[0], loaded[1], loaded[-1]), ("theme.js", "core.js", "main.js"))
+
+    def test_window_widths_agree(self):
+        """The widths where the panes change are written in the stylesheet and in the scripts."""
+        web = Path(__file__).parent / "web"
+        css, docs, main = [(web / p).read_text(encoding="utf-8") for p in ("style.css", "js/docs.js", "js/main.js")]
+        self.assertIn("@media (max-width: 999px)", css)
+        self.assertIn("(min-width: 1000px)", docs)
+        self.assertIn("(max-width: 1299px)", main)
+
+    def test_colours_only_in_tokens(self):
+        """Colours come from tokens.css, or the user couldn't change them in Settings."""
+        web = Path(__file__).parent / "web"
+        for name in ("style.css", "content.css"):
+            css = re.sub(r"/\*.*?\*/", "", (web / name).read_text(encoding="utf-8"), flags=re.S)
+            found = re.findall(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch)\(|(?<![\w-])(?:white|black)(?![\w-])", css)
+            self.assertEqual(found, [], name)
+            used = set(re.findall(r"var\(--([\w-]+)", css)) - {"font", "badge"}
+            self.assertLessEqual(used, set(self.themes()["workbench"]["light"]), f"{name}: a colour Settings doesn't have")
+
+    def themes(self):
+        js = (Path(__file__).parent / "web" / "js" / "theme.js").read_text(encoding="utf-8")
+        return json.loads(re.search(r"^const PRESETS = (\{.*?^\});", js, re.S | re.M).group(1))
+
+    def test_default_theme_is_the_one_in_tokens(self):
+        css = (Path(__file__).parent / "web" / "tokens.css").read_text(encoding="utf-8")
+        light, dark, chosen = [dict(re.findall(r"--([\w-]+): (#[0-9a-f]{6})", block)) for block in re.split(r"@media|:root\[data", css)]
+        self.assertEqual(light, self.themes()["workbench"]["light"])
+        self.assertEqual(dark, self.themes()["workbench"]["dark"])
+        self.assertEqual(chosen, dark, "dark by the computer and dark by choice are the same")
+
+    def test_ready_made_themes_are_readable(self):
+        """Every text colour has at least 4.5:1 contrast on what's behind it (the list Settings warns about too)."""
+        def light(colour):
+            c = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            r, g, b = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        js = (Path(__file__).parent / "web" / "js" / "appearance.js").read_text(encoding="utf-8")
+        pairs = json.loads(re.search(r"const READABLE = (\[.*?\]);", js, re.S).group(1))
+        themes, bad = self.themes(), []
+        for name, theme in themes.items():
+            for look in ("light", "dark"):
+                c = {**themes["workbench"][look], **theme[look]}
+                self.assertEqual(set(c), set(themes["workbench"][look]), name)
+                for a, b in pairs:
+                    hi, lo = sorted((light(c[a]), light(c[b])), reverse=True)
+                    if (hi + 0.05) / (lo + 0.05) < 4.5:
+                        bad.append(f"{name} {look}: {a} on {b} {(hi + 0.05) / (lo + 0.05):.2f}")
+        self.assertEqual(bad, [])
 
 
 class DeleteDownloadsTests(ServerBase):

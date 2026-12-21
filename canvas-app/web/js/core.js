@@ -7,12 +7,13 @@
 
 const state = {
   courses: [], tasks: [], announcements: [], updated: [], hidden: { tasks: [], courses: [] },
-  material: {}, showDone: false, showHidden: false, onlyDownloaded: false, wasSyncing: false,
+  material: {}, scope: null, showHidden: false, onlyDownloaded: false, wasSyncing: false,
   status: null, // the last /api/status answer
+  // scope: the course whose tasks the list shows (list.js), or null for all current courses
   changes: [], notifyChanges: false, // what's new since you last looked (changes.js)
 };
 
-const TABS = [["tasks", "Tasks"], ["modules", "Modules"], ["pages", "Pages"], ["files", "Files"],
+const TABS = [["tasks", "Overview"], ["modules", "Modules"], ["pages", "Pages"], ["files", "Files"],
               ["quizzes", "Quizzes"], ["discussions", "Discussions"], ["news", "Announcements"], ["syllabus", "Syllabus"],
               ["groups", "Groups"], ["people", "People"]];
 // shown only when the course has some (known once its material has loaded)
@@ -134,14 +135,18 @@ function contentFrame(html, empty) {
     class: "content", title: "Canvas content",
     sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation",
   });
-  const theme = document.documentElement.dataset.theme;
-  frame.srcdoc = `<!doctype html><html${theme ? ` data-theme="${theme}"` : ""}><head><meta charset="utf-8"><link rel="stylesheet" href="/content.css"></head><body>${html}</body></html>`;
+  const look = frameLook();  // theme.js: light or dark, and the user's colours
+  frame.srcdoc = `<!doctype html><html${look.attr}><head><meta charset="utf-8"><link rel="stylesheet" href="/content.css">${look.style}</head><body>${html}</body></html>`;
   frame.addEventListener("load", () => {
     const doc = frame.contentDocument;
     if (!doc) return;
-    doc.addEventListener("click", (e) => fileLinkClick(e));  // file links open beside the page (files.js)
+    showLook();  // the look may have changed while it loaded
+    doc.addEventListener("click", (e) => docLinkClick(e));  // file links open in the document pane (docs.js)
     // the content's own height (scrollHeight is never less than the frame, so short texts never shrank)
-    const fit = () => { frame.style.height = `${Math.ceil(doc.documentElement.getBoundingClientRect().height) + 4}px`; };
+    const fit = () => {
+      if (!frame.offsetParent) return;  // in a document tab that isn't shown: it's measured again when it is
+      frame.style.height = `${Math.ceil(doc.documentElement.getBoundingClientRect().height) + 4}px`;
+    };
     fit();
     new ResizeObserver(fit).observe(doc.body);
   });

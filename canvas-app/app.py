@@ -351,7 +351,15 @@ class App:
                 where.setdefault(key, [])
                 if modules[it["module_id"]] not in where[key]:
                     where[key].append(modules[it["module_id"]])
-        cands = material["all"][:ai.MAX_CANDIDATES]
+        # files the AI linked to this task before (ai_files.py) take part, also when the rules don't know them
+        links = {ln["file_id"]: ln for ln in ai_files.links_for(self.cache, task)}
+        known = {c["id"] for c in material["all"][:ai.MAX_CANDIDATES] if c["type"] == "file"}
+        extra = [{"type": "file", "id": i, "name": ln["name"], "score": 0, "reasons": [], "locked": bool(ln["locked"])}
+                 for i, ln in links.items() if i not in known][:ai.MAX_CANDIDATES // 2]
+        cands = material["all"][:ai.MAX_CANDIDATES - len(extra)] + extra
+        for c in cands:
+            if c["type"] == "file" and c["id"] in links:
+                c["ai_link"] = links[c["id"]]["reason"] or ai_files.NO_REASON
         bodies = self.cache.page_bodies(task["course_id"], [c["url"] for c in cands if c["type"] == "page"])
         downloads = self.cache.downloads()
         reads = bool(self.files) and ai_files.reads_files(task["course_id"])
@@ -368,7 +376,10 @@ class App:
                 if inside.get(c["id"]):
                     c["contains"] = zipnames.summary(inside[c["id"]])
                 if reads and c["downloaded"] and filetext.readable(c["name"]):  # only with the course's file opt-in
-                    path = self.files.local_path(c["id"])
+                    try:
+                        path = self.files.local_path(c["id"])
+                    except FileError:  # a damaged download: rank it by its name
+                        path = None
                     text = filetext.text(path, c["name"], ai.MAX_FILE_EXCERPT) if path else ""
                     if text:
                         c["excerpt"] = text

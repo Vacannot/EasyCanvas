@@ -2,14 +2,25 @@
 // main.js: Which view to show for the address, loading data, and sync. Loaded last.
 
 // ---------- routing ----------
+// What the document pane belongs to on pages that aren't a task (a task sets its own, see renderTask)
+function viewKey() {
+  const m = location.hash.match(/^#\/course\/(\d+)/);
+  return m ? `course:${m[1]}` : `view:${location.hash}`;
+}
+
 function route() {
   const hash = location.hash;
-  let m;
+  let m, view = "page";
   if (setupNeeded()) {
+    setDocs(null);
     renderSetup();
     return;
   }
   document.body.classList.remove("setup-mode");
+  const course = hash.match(/^#\/course\/(\d+)/);
+  if (course) state.scope = Number(course[1]);
+  else if (/^(#\/?)?$/.test(hash)) state.scope = null;  // other pages keep the list you came from
+  if (!hash.startsWith("#/task/")) setDocs(hash.startsWith("#/file/") ? null : viewKey());
   if (hash.startsWith("#/settings")) {
     renderCourses("settings");
     renderSettings();
@@ -17,13 +28,15 @@ function route() {
     renderCourses("grades");
     renderGrades();
   } else if ((m = hash.match(/^#\/task\/(\d+)/))) {
-    renderCourses(state.tasks.find((t) => t.id === Number(m[1]))?.course_id ?? null);
+    view = "task";
+    renderCourses(state.scope);
     renderTask(Number(m[1]));
   } else if ((m = hash.match(/^#\/quiz\/(\d+)/))) {
     renderQuiz(Number(m[1]));
   } else if ((m = hash.match(/^#\/discussion\/(\d+)/))) {
     renderDiscussion(Number(m[1]));
   } else if ((m = hash.match(/^#\/file\/(\d+)/))) {
+    view = "file";
     renderFile(Number(m[1]));
   } else if ((m = hash.match(/^#\/course\/(\d+)\/page\/(.+)$/))) {
     renderCourses(Number(m[1]));
@@ -31,37 +44,41 @@ function route() {
   } else if ((m = hash.match(/^#\/course\/(\d+)(?:\/(\w+))?/))) {
     const id = Number(m[1]);
     const tab = TABS.some(([key]) => key === m[2]) ? m[2] : "tasks";
+    if (tab === "tasks") view = "overview";
     renderCourses(id);
     renderCourse(id, tab);
   } else {
+    view = "overview";
     renderCourses(null);
     renderUpcoming();
   }
-  window.scrollTo(0, 0);
+  document.body.dataset.view = view;  // narrow windows show the task list only under an overview
+  renderTaskList();
+  if (route.shown !== hash) { main().scrollTop = 0; window.scrollTo(0, 0); }  // redrawn after a sync: stay where you are
+  route.shown = hash;
   setNav(false);
-  if (hash.startsWith("#/file/")) closeBeside();
 }
 
 // ---------- page chrome: tab title, focus, course list on narrow screens, shortcuts ----------
 // The tab's title follows the view's heading (views fill in later when they fetch, so watch for it).
 new MutationObserver(() => {
   const h1 = main().querySelector("h1");
-  const title = h1 ? `${h1.textContent.trim()} · Canvas study app` : "Canvas study app";
+  const title = h1 ? `${h1.textContent.trim()} · EasyCanvas` : "EasyCanvas";
   if (document.title !== title) document.title = title;
 }).observe(main(), { childList: true, subtree: true });
 
-// On narrow screens the course list is a drawer: a dialog while open, with the rest of the page inert (so
+// On smaller windows the menu is a drawer: a dialog while open, with the rest of the page inert (so
 // keyboard and screen-reader users stay inside it) and focus back on the Courses button when it closes.
-const narrow = matchMedia("(max-width: 760px)");
+const narrow = matchMedia("(max-width: 1299px)");  // the same number is in style.css
 
 function setNav(open) {
-  const nav = document.getElementById("courses"), menu = document.getElementById("menu-button");
+  const nav = document.getElementById("rail"), menu = document.getElementById("menu-button");
   const wasOpen = document.body.classList.contains("nav-open");
-  open = open && narrow.matches;
+  open = open && document.body.classList.contains("drawer-nav");
   if (open === wasOpen) return;
   document.body.classList.toggle("nav-open", open);
   menu.setAttribute("aria-expanded", String(open));
-  for (const outside of [main(), document.querySelector("header")]) outside.inert = open;
+  for (const id of ["find", "list", "main", "side"]) document.getElementById(id).inert = open;
   if (open) {
     nav.setAttribute("role", "dialog");
     nav.setAttribute("aria-modal", "true");
@@ -73,23 +90,37 @@ function setNav(open) {
   }
 }
 
-const SHORTCUTS = [["/", "Search"], ["u", "Upcoming"], ["g", "Grades"], ["[  ]", "Previous or next tab in a course"],
-                   ["Esc", "Close the search, the course list or the file beside the page"]];
+// The menu is a drawer when the window is too small for it, or when the documents have been given its room.
+function placeNav() {
+  document.body.classList.toggle("drawer-nav", narrow.matches || document.body.classList.contains("docs-wide"));
+  setNav(false);
+}
+
+const SHORTCUTS = [["/", "Search"], ["u", "Upcoming"], ["g", "Grades"], ["j k", "Next or previous task in the list"],
+                   ["[ ]", "Previous or next document on a task, or tab in a course"],
+                   ["Esc", "Close the search or the menu, or go back to the list of material"]];
 
 function setupChrome() {
   document.getElementById("menu-button").addEventListener("click", () => setNav(!document.body.classList.contains("nav-open")));
   document.getElementById("skip").addEventListener("click", () => main().focus());
+  document.querySelector("#rail .drawer-close").addEventListener("click", () => setNav(false));
   document.getElementById("nav-backdrop").addEventListener("click", () => setNav(false));  // a tap beside it
-  narrow.addEventListener("change", () => setNav(false));  // window made wide: it's a sidebar again
+  narrow.addEventListener("change", placeNav);
+  placeNav();
   // after following a link, start reading at the new view (keyboard and screen readers), not at the old link
   window.addEventListener("hashchange", () => { if (!document.activeElement?.closest?.(".search")) main().focus({ preventScroll: true }); });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && document.body.classList.contains("nav-open")) { setNav(false); return; }
-    if (e.key === "Escape" && document.body.classList.contains("side-open") && !e.target.closest?.(".search")) { closeBeside(); return; }
+    if (e.key === "Escape" && document.body.classList.contains("docs-open") && !e.target.closest?.(".search, dialog")) {
+      if (docs.list) showDocList(); else closeAllDocs();
+      return;
+    }
     const t = e.target;
-    if (e.ctrlKey || e.metaKey || e.altKey || t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+    if (e.ctrlKey || e.metaKey || e.altKey || t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest?.("dialog")) return;
     if (e.key === "u") location.hash = "#/";
     else if (e.key === "g") location.hash = "#/grades";
+    else if (e.key === "j" || e.key === "k") stepTask(e.key === "j" ? 1 : -1);
+    else if ((e.key === "[" || e.key === "]") && docsShown() && docs.list) stepDoc(e.key === "]" ? 1 : -1);
     else if (e.key === "[" || e.key === "]") {
       const tabs = [...main().querySelectorAll(".tabs a")];
       const at = tabs.findIndex((a) => a.classList.contains("active"));

@@ -20,9 +20,7 @@ Rules:
 The HTTP handlers at the bottom are plain functions taking the App (server.py calls handler(app, query,
 body)), registered into App.GET/App.POST by app.py.
 """
-import hashlib
 import json
-import re
 import threading
 import time
 from http import HTTPStatus
@@ -36,12 +34,15 @@ import relevance
 import settings
 from server import _int
 
-MAX_TASKS = 80          # tasks sent per course (the ones due soonest and most recently first)
+MAX_TASKS = 80          # tasks sent per course (nearest_tasks picks them when there are more)
 MAX_FILES = 200         # files per question; bigger courses are asked in several parts
 MAX_CHARS = 12000       # characters of file lines per question (command-line tools get the prompt as text)
 MAX_DESC = 300          # characters of a task's description, when the user agrees to send them
 MAX_FILE_TEXT = 600     # characters of a downloaded file's text per file, when the user lets the AI read files
 MIN_SCORE = 5           # the AI's "maybe" and up are kept (they show under "Maybe related"); below is dropped
+SURE = 8                # from here the AI is sure: the file goes in the task's main list, and gets a tab
+SURE_POINTS = 60        # where it goes there, in the rules' points: after what the task links to (relevance.LINKED)
+NO_REASON = "The AI thinks this belongs here."
 ANSWER_TTL = 30 * 86400
 ZIP_RETRY = 3 * 86400   # a zip that couldn't be looked inside is tried again after this
 
@@ -60,6 +61,11 @@ SYSTEM = (
 
 class Error(Exception):
     pass
+
+
+STOPPED = "You stopped the AI on this course, so its answer wasn't used."
+# held while a run saves its answer and while the user turns the AI off, so nothing is saved after Stop
+saving = threading.Lock()
 
 
 # ---------- which courses the AI may work on ----------
@@ -212,6 +218,20 @@ def _when(text):
     return (text or "")[:10]
 
 
+def nearest_tasks(tasks, limit, now=None):
+    """At most `limit` of a course's tasks: those still to come (soonest first), then those with no date, then the
+    ones that were due most recently. In the order they came in, so the question stays the same from day to day."""
+    if len(tasks) <= limit:
+        return list(tasks)
+    now = now or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    due = lambda t: t.get("due_at") or ""  # noqa: E731
+    coming = sorted((t for t in tasks if due(t) >= now), key=due)
+    undated = [t for t in tasks if not due(t)]
+    past = sorted((t for t in tasks if due(t) and due(t) < now), key=due, reverse=True)
+    keep = {t["id"] for t in (coming + undated + past)[:limit]}
+    return [t for t in tasks if t["id"] in keep]
+
+
 def build_prompts(course_name, graph, tasks, more=False, texts=None):
     """[(prompt text, {"t1": task id}, {"f1": file id})], one per part of a big course."""
     modules = {m["id"]: m["name"] for m in graph["modules"]}
@@ -237,7 +257,7 @@ def build_prompts(course_name, graph, tasks, more=False, texts=None):
         if name not in where[key]:
             where[key].append(name)
 
-    tasks = sorted(tasks, key=lambda t: (t.get("due_at") is None, t.get("due_at") or "", t["name"]))[:MAX_TASKS]
+    tasks = sorted(nearest_tasks(tasks, MAX_TASKS), key=lambda t: (t.get("due_at") is None, t.get("due_at") or "", t["name"]))
     tids, task_lines = {}, []
     for n, t in enumerate(tasks, 1):
         tid = f"t{n}"
@@ -288,25 +308,10 @@ def build_prompts(course_name, graph, tasks, more=False, texts=None):
 
 
 def parse_links(text, tids, fids):
-    """[(task id, file id, score, reason)] from the AI's answer; unknown ids are ignored."""
-    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    data = None
-    for start, end in (("{", "}"), ("[", "]")):
-        i, j = text.find(start), text.rfind(end)
-        if i != -1 and j > i:
-            try:
-                data = json.loads(text[i:j + 1])
-                break
-            except ValueError:
-                continue
-    if isinstance(data, dict):
-        data = data.get("links") or data.get("results") or []
-    if not isinstance(data, list):
-        raise ai.AIError("The AI's answer couldn't be read. Try again, or pick another model.")
+    """([(task id, file id, score, reason)], whole) from the AI's answer; unknown ids are ignored. whole: ai.read_rows."""
+    data, whole = ai.read_rows(text, ("links", "results"), "file")
     out, seen = [], set()
     for row in data:
-        if not isinstance(row, dict):
-            continue
         tid, fid = str(row.get("task") or "").strip(), str(row.get("file") or "").strip()
         if tid not in tids or fid not in fids or (tid, fid) in seen:
             continue
@@ -316,7 +321,7 @@ def parse_links(text, tids, fids):
             continue
         seen.add((tid, fid))
         out.append((tids[tid], fids[fid], score, " ".join(str(row.get("reason") or "").split())[:200]))
-    return out
+    return out, whole
 
 
 # ---------- running it ----------
@@ -372,15 +377,17 @@ class Placer:
                 raise Error("This course has no tasks or no files, so there's nothing to connect.")
             self.progress[course_id] = {"done": 0, "total": len(prompts), "started_at": start}
             for prompt, tids, fids in prompts:
-                key = hashlib.sha256(json.dumps(["files", cfg["base_url"], cfg["model"], SYSTEM, prompt])
-                                     .encode("utf-8")).hexdigest()
+                if course_id not in opted_in():  # stopped meanwhile: the other parts aren't sent
+                    raise Error(STOPPED)
+                key = ai.answer_key("files", cfg, SYSTEM, prompt)
                 saved = None if fresh else self.cache.ai_answer(key, ANSWER_TTL)
                 if saved:
                     links, model = saved["links"], saved["model"]
                 else:
                     text, model = ai.client().chat(SYSTEM, prompt, 4000)
-                    links = parse_links(text, tids, fids)
-                    self.cache.save_ai_answer(key, {"links": links, "model": model})
+                    links, whole = parse_links(text, tids, fids)
+                    if whole:
+                        self.cache.save_ai_answer(key, {"links": links, "model": model})
                     cached = False
                 found += [tuple(x) for x in links]
                 self.progress[course_id]["done"] += 1
@@ -390,10 +397,13 @@ class Placer:
         known_tasks = {t["id"] for t in graph["tasks"]}
         known_files = {f["id"] for f in graph["files"]}
         keep = [(t, f, s, r) for t, f, s, r in found if s >= MIN_SCORE and t in known_tasks and f in known_files]
-        self.cache.save_ai_links(course_id, keep, model)
         info = {"at": time.time(), "model": model, "seconds": round(time.time() - start, 1), "cached": cached,
                 "links": len(keep), "parts": len(prompts), "more": bool(more)}
-        self.cache.set_state(f"ai_files:{course_id}", info)
+        with saving:
+            if course_id not in opted_in():
+                raise Error(STOPPED)
+            self.cache.save_ai_links(course_id, keep, model)
+            self.cache.set_state(f"ai_files:{course_id}", info)
         return info
 
 
@@ -408,20 +418,30 @@ def status(cache, course_id, placer=None):
 
 
 def add_to_material(cache, task, material, downloads):
-    """Put the AI's links for a task into its material lists (only for opted-in courses): a file the rules
-    already list gets the AI's reason; any other goes in material["ai"]."""
+    """Put the AI's links for a task into its material lists (only for opted-in courses). Files the AI is sure
+    about (SURE) go in the main list; of the others, one the rules already list gets the AI's reason, and the rest go
+    in material["ai"]."""
     material["ai"] = []
-    if task["course_id"] not in opted_in():
-        return
-    links = [ln for ln in cache.ai_links(task["course_id"]) if ln["task_id"] == task["id"]]
     listed = {c["id"]: c for c in material["main"] + material["maybe"] if c["type"] == "file"}
-    for ln in sorted(links, key=lambda ln: -ln["score"]):
-        if ln["file_id"] in listed:
-            listed[ln["file_id"]]["ai_link"] = ln["reason"] or "The AI thinks this belongs here."
-            continue
-        material["ai"].append({"type": "file", "id": ln["file_id"], "name": ln["name"], "locked": bool(ln["locked"]),
-                               "downloaded": ln["file_id"] in downloads, "reasons": [],
-                               "ai_link": ln["reason"] or "The AI thinks this belongs here."})
+    in_main = {c["id"] for c in material["main"] if c["type"] == "file"}
+    for ln in sorted(links_for(cache, task), key=lambda ln: -ln["score"]):
+        row = listed.get(ln["file_id"]) or {"type": "file", "id": ln["file_id"], "name": ln["name"], "locked": bool(ln["locked"]),
+                                            "downloaded": ln["file_id"] in downloads, "score": 0, "reasons": []}
+        row["ai_link"] = ln["reason"] or NO_REASON
+        if ln["score"] >= SURE and ln["file_id"] not in in_main:
+            row["score"] = max(row["score"], SURE_POINTS)
+            material["maybe"] = [c for c in material["maybe"] if c is not row]
+            material["main"].append(row)
+        elif ln["file_id"] not in listed:
+            material["ai"].append(row)
+    material["main"].sort(key=lambda c: -c["score"])  # keeps the rules' order between equals
+
+
+def links_for(cache, task):
+    """The AI's links for one task, without removed ones (none when the course isn't opted in)."""
+    if task["course_id"] not in opted_in():
+        return []
+    return [ln for ln in cache.ai_links(task["course_id"]) if ln["task_id"] == task["id"]]
 
 
 # ---------- HTTP handlers (registered by app.py) ----------
@@ -456,10 +476,11 @@ def api_opt_in(app, query, body=None):
         return HTTPStatus.CONFLICT, {"error": "Set up an AI provider in Settings first."}
     if on and not any(c["id"] == course_id for c in app.cache.courses()):
         return HTTPStatus.NOT_FOUND, {"error": "This course isn't in the app."}
-    set_opted_in(course_id, on)
-    if not on:
-        set_reads_files(course_id, False)  # turning the AI on again later starts without file reading
-        app.cache.clear_ai_obligation(course_id)  # its required / optional labels go too (ai_obligation.py)
+    with saving:
+        set_opted_in(course_id, on)
+        if not on:
+            set_reads_files(course_id, False)  # turning the AI on again later starts without file reading
+            app.cache.clear_ai_obligation(course_id)  # its required / optional labels go too (ai_obligation.py)
     return HTTPStatus.OK, status(app.cache, course_id)
 
 

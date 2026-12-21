@@ -69,17 +69,6 @@ function renderSetup() {
   fill(document.getElementById("courses"));
 }
 
-function appearance() {
-  const choose = el("select", { id: "theme", onchange: (e) => {
-    try { if (e.target.value === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", e.target.value); } catch (err) { /* private window */ }
-    applyTheme(e.target.value);
-    route(); // redraw, so Canvas content frames pick up the new look
-  } }, [["system", "Same as this computer"], ["light", "Light"], ["dark", "Dark"]].map(([value, text]) =>
-    el("option", { value, selected: savedTheme() === value }, text)));
-  return el("section", {}, el("h2", {}, "Appearance"),
-    el("p", {}, el("label", { for: "theme" }, "Look: "), choose));
-}
-
 function renderSettings() {
   const st = state.status || {};
   const forget = action("Forget my data…", async () => {
@@ -92,30 +81,26 @@ function renderSettings() {
     renderSetup();
   }, "danger");
   fill(main(),
-    el("h1", {}, "Settings"),
-    el("section", {},
-      el("h2", {}, "Canvas"),
+    viewHead({ title: "Settings" }),
+    section("Canvas",
       el("p", {}, "Connected to ", outLink(st.base_url, st.base_url), "."),
       st.setup?.token_from_env ? el("p", { class: "muted" }, "The token comes from the CANVAS_TOKEN environment variable.")
         : el("p", {}, button("Use a new token", () => { state.status.setup.needed = "new"; renderSetup(); }))),
+    appearance(),  // appearance.js
     aiSettings(),
     whatsNewSettings(),  // changes.js
-    appearance(),
-    el("section", {},
-      el("h2", {}, "Keyboard shortcuts"),
+    section("Keyboard shortcuts",
       el("div", { class: "shortcuts" }, SHORTCUTS.flatMap(([keys, what]) =>
         [el("span", {}, keys.split(/\s+/).map((k) => el("kbd", {}, k))), el("span", {}, what)]))),
     downloadsSection(),
-    el("section", {},
-      el("h2", {}, "Stop the app"),
+    section("Stop the app",
       el("p", {}, "EasyCanvas keeps running after you close this window (for example when it starts at log-in). This stops it until you open it again."),
       el("p", {}, action("Quit EasyCanvas", async () => {
         if (!await ask("Stop EasyCanvas?\n\nOpen it again from the Start menu or the desktop.", { ok: "Quit" })) return;
         await post("/api/quit", { confirm: true });
         fill(main(), el("h1", {}, "EasyCanvas has stopped"), el("p", {}, "You can close this window."));
       }))),
-    el("section", {},
-      el("h2", {}, "Your data"),
+    section("Your data",
       el("p", {}, "Removes the saved token, the cached courses, your downloads and everything else the app stores on this computer. Nothing in Canvas is changed."),
       el("p", {}, forget)));
 }
@@ -250,14 +235,13 @@ function downloadsSection() {
     fill(box,
       el("h2", {}, "Downloaded files"),
       el("p", {}, `${files.length} file${files.length === 1 ? "" : "s"}, ${fmtSize(total)} in all. Deleted files go to the Recycle Bin (Trash on a Mac) and can be downloaded again.`),
-      el("table", { class: "downloads-table" },
-        el("thead", {}, el("tr", {}, el("th", {}, all), el("th", {}, "File"), el("th", {}, "Course"), el("th", { class: "num" }, "Size"))),
-        el("tbody", {}, files.map((f, i) => el("tr", {},
-          el("td", {}, boxes[i]),
-          el("td", {}, el("a", { href: `#/file/${f.file_id}` }, f.name), f.old_copies ? el("span", { class: "muted small" }, ` + ${f.old_copies} older`) : null,
-            f.present ? null : el("span", { class: "muted small" }, " (missing from the folder)")),
-          el("td", { class: "muted" }, f.course || ""),
-          el("td", { class: "num nowrap" }, f.size != null ? fmtSize(f.size) : ""))))),
+      dataTable("Downloaded files", [all, "File", "Course", ["Size", "num"]], files.map((f, i) => el("tr", {},
+        el("td", {}, boxes[i]),
+        el("td", { class: "wrap" }, el("a", { href: `#/file/${f.file_id}` }, f.name), f.old_copies ? el("span", { class: "muted small" }, ` + ${f.old_copies} older`) : null,
+          f.present ? null : el("span", { class: "muted small" }, " (missing from the folder)")),
+        el("td", { class: "muted" }, f.course || ""),
+        el("td", { class: "num" }, f.size != null ? fmtSize(f.size) : ""))),
+        "downloads-table"),
       el("p", {}, del));
   };
   load().catch((e) => fill(box, el("h2", {}, "Downloaded files"), el("p", { class: "error" }, e.message)));

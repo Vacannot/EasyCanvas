@@ -25,6 +25,11 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
 - `web/` is a plain HTML/CSS/JS page (no framework, no build step). It switches views with the URL hash
   (`#/`, `#/course/<id>`). The script is split into `web/js/*.js`, classic scripts sharing one global scope,
   loaded in order by `index.html` (`core.js` first, `main.js` last, which starts everything).
+- The page has four panes ("Workbench", chosen by the user 2026-12-21): menu (`#rail`), task list (`list.js`), the page
+  (`#main`), documents (`docs.js`). Build views from the blocks in `ui.js` (`viewHead`, `section`, `row`, `rows`,
+  `dataTable`, `disclosure`, `statusBadge`), not from new markup, and take colours only from `tokens.css`.
+- A new colour goes in three places: `tokens.css` (light, and dark twice), `COLOURS` in `theme.js` (its name in Settings) and
+  the "workbench" theme in `PRESETS` there. Tests fail if they differ or if a style sheet has a colour of its own.
 - `app.py` is the API, `server.py` the HTTP server and its safety checks; `sync.py` does the requests and
   `rows.py` turns Canvas's answers into rows.
 - `settings.py` holds the settings (environment variables) and reads the token (`%USERPROFILE%\.canvas_token`).
@@ -122,7 +127,7 @@ Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas 
 
 ## Status
 
-_Last updated: 2026-12-19_
+_Last updated: 2026-12-21_
 
 **Done**
 - GOAL.md written with the user. PLAN.md (tiers 1–5) written.
@@ -346,6 +351,42 @@ _Last updated: 2026-12-19_
   (EMI084 "nio obligatoriska inlämningsuppgifter, en frivillig dugga"; TMV157 "måste redovisa alla laborationer",
   duggor "inte obligatoriska men kan ge upp till 5 bonuspoäng"). Tried in the browser with a stand-in AI service on
   127.0.0.1; **not yet run against a real AI**.
+- **New look: "Workbench" (2026-12-21, chosen by the user from four mockups, with a small focus section):** four panes that
+  scroll by themselves. Menu | task list | page | documents. New files: `ui.js` (shared blocks), `list.js` (task list; tasks
+  overdue for over two weeks, and finished ones, are folded away; `state.scope` = the course whose tasks it shows),
+  `docs.js` (document pane), `home.js` (focus card + overview, used by Upcoming and by a course's Overview tab, which
+  replaced its Tasks tab), `tokens.css` (all colours, light and dark, also imported by `content.css`).
+  On a task the pane has "All material" (the list with reasons) and a tab for each of the 6 best matches; other documents get
+  a tab when opened. Opened documents stay loaded (at most 6) so swapping keeps your place, and each task remembers its
+  last one. Links to files and, on a task, to Canvas pages open in the pane. "More room" gives the pane the menu's and
+  the list's room. Keys: `j`/`k` next/previous task, `[`/`]` previous/next document (or course tab), Esc back to the list.
+  Under 1300 px the menu is a drawer; under 1000 px it's one column, the material is in the task page and files open
+  as pages. Setup, settings, grades, quizzes, discussions, groups, people, search and dialogs use the same blocks. System
+  font (no web font: nothing is fetched). Checked in the browser on a copy of the real data with stand-in PDFs, light and
+  dark, 1440/1150/390 px wide. Not tried: a real quiz attempt or a real hand-in in the new look, Safari, Firefox.
+- **Colours in Settings (2026-12-21, asked by the user):** Settings → Appearance (`appearance.js`) has six ready-made themes
+  (Workbench, Ocean, Forest, Plum, Sepia, High contrast; each light and dark) and a colour picker for all 17 colours,
+  separately for the light and the dark look. Saved in localStorage `colours` ({preset, light, dark}; only `#rrggbb` values
+  of known names are used). `theme.js` turns it into a `<style id="colours">` on the page and in every Canvas text frame,
+  before the first paint. It warns when text gets under 4.5:1, and then the Appearance section itself keeps the theme's own
+  colours, so you can always undo. The browser's PDF viewer has its own colours, which the app can't change.
+- **AI more prominent (2026-12-21, asked by the user):** all AI page code is in `web/js/ai.js`. The AI box is first on a course's
+  Overview, one row per job (connect files, required or optional, read downloaded files). "Rank with AI" is the main
+  button above a task's material and in the document bar; the answer also orders the document tabs and is kept while
+  the app is open (`aiRanks`). An AI error on a course now stays on screen (the progress timer used to wipe it).
+- **AI review and fixes (2026-12-21, asked by the user; `AIReviewTests`):**
+  - `ai.load_config` must list every key in `data/ai.json`, or saving drops it (`read_files` was lost that way).
+  - Saved answers: `ai.answer_key` includes the provider (the command-line tools shared answers before).
+  - All three questions read answers with `ai.read_rows`: an empty list is an answer, a bare list works, and of an answer cut
+    off half-way the complete rows are used but the answer isn't saved. Ranking may use 4,000 tokens (was 1,500).
+  - The OpenAI client asks again with `max_completion_tokens`, or without `temperature`, when a model says it refuses them.
+  - A dropped connection is an `AIError` in plain words.
+  - Courses over the task limit send what's still to come, then undated, then most recently due (`ai_files.nearest_tasks`).
+  - Stop: runs check the opt-in again before each part and, under `ai_files.saving`, before storing anything.
+  - Links from "Find where files belong": score >= `ai_files.SURE` (8) go in the task's main list (so they get a tab), the rest
+    stay under "Maybe related". They're candidates in "Rank with AI" and are never lost by it.
+  - Ideas not built: a "Set up AI" line on the course page when there's no provider; a smaller default model for
+    Anthropic. **Still not run against a real AI.**
 - **Exam dates (looked into 2026-12-19, not built):** in the user's Canvas, calendar events have no exams (21 events:
   labs, drop-ins); Chalmers digital exams show up as their own "course" named with the date (e.g. "TMV157 0112
   Ordinarie tentamen (2026-10-29, 14:00)"); page and announcement texts mention exams, but mostly old ones (past

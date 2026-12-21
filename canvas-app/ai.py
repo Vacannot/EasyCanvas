@@ -16,6 +16,7 @@ sent to the host it was saved for. Keys are never logged, never put in error mes
 the page.
 """
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -120,8 +121,9 @@ def _write_json(path, data, private=False):
 
 
 def load_config():
-    # courses / course_agreed: which courses the AI may work on, and what the user agreed to send (ai_files.py)
-    cfg = {"provider": "off", "base_url": "", "model": "", "agreed": [], "courses": [], "course_agreed": []}
+    # courses / read_files / course_agreed: which courses the AI may work on, on which it may read downloaded files, and
+    # what the user agreed to send (ai_files.py). Every key in the file must be here, or saving drops it.
+    cfg = {"provider": "off", "base_url": "", "model": "", "agreed": [], "courses": [], "read_files": [], "course_agreed": []}
     cfg.update({k: v for k, v in _read_json(settings.AI_CONFIG_FILE).items() if k in cfg})
     if cfg["provider"] not in PROVIDERS:
         cfg["provider"] = "off"
@@ -251,6 +253,8 @@ class _HTTPClient:
                 raise AIError(f"{name} didn't answer within {self.timeout} seconds. Try again, or pick a faster model.") from None
             local = " Is it running?" if self.host in LOCAL_HOSTS else " Check the address and your internet connection."
             raise AIError(f"Couldn't reach {name}.{local}") from None
+        except (http.client.HTTPException, OSError):
+            raise AIError(f"{name} closed the connection before it had answered. Try again.") from None
         except (ValueError, UnicodeDecodeError):
             raise AIError(f"{name} answered with something that isn't JSON. Check the address (it usually ends in /v1).") from None
 
@@ -288,9 +292,21 @@ class Client(_HTTPClient):
 
     def chat(self, system, user, max_tokens=1500):
         """(answer text, the model that answered)."""
-        out = self.request("/chat/completions", {
-            "model": self.model, "temperature": 0, "max_tokens": max_tokens,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]})
+        body = {"model": self.model, "temperature": 0, "max_tokens": max_tokens,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        while True:
+            try:
+                out = self.request("/chat/completions", body)
+                break
+            except AIError as e:  # some models refuse one of these settings and name it: ask again without it
+                said = str(e).lower() if e.status == 400 else ""
+                if "max_tokens" in body and "max_completion_tokens" in said:
+                    del body["max_tokens"]
+                    body["max_completion_tokens"] = max(max_tokens, 8000)  # these models think first, within the same limit
+                elif "temperature" in body and "temperature" in said:
+                    del body["temperature"]
+                else:
+                    raise
         try:
             choice = out["choices"][0]
             text = choice["message"].get("content") or ""
@@ -465,6 +481,44 @@ def test():
     return model, round(time.time() - start, 1)
 
 
+# ---------- answers ----------
+def answer_key(what, cfg, system, prompt):
+    """What a saved answer is found by: the same question to the same provider and model. (The command-line tools
+    have no address, and often no model, so the provider has to be part of it.)"""
+    return hashlib.sha256(json.dumps([what, cfg["provider"], cfg["base_url"], cfg["model"], system, prompt])
+                          .encode("utf-8")).hexdigest()
+
+
+def read_rows(text, names, row_key):
+    """(rows, whole) from an AI's JSON answer. rows: the dicts in the list, which may be under one of `names`, stand on
+    its own, or be cut off half-way (the complete rows are used then, and whole is False: don't save the answer).
+    An empty list is an answer too. AIError when there's no such list. row_key: a key every row has."""
+    text = text or ""
+    decoder, rows, at = json.JSONDecoder(), [], 0
+    while True:
+        starts = [i for i in (text.find("{", at), text.find("[", at)) if i != -1]
+        if not starts:
+            break
+        at = min(starts)
+        try:
+            data, end = decoder.raw_decode(text, at)
+        except (ValueError, RecursionError):
+            at += 1  # not JSON, or cut off: look further in
+            continue
+        at = end
+        if isinstance(data, dict):
+            found = next((data[n] for n in names if isinstance(data.get(n), list)), None)
+            if found is not None:
+                return [r for r in found if isinstance(r, dict)], True
+            if row_key in data:
+                rows.append(data)
+        elif not data or any(isinstance(r, dict) and row_key in r for r in data):
+            return [r for r in data if isinstance(r, dict)], True
+    if rows:
+        return rows, False
+    raise AIError("The AI's answer couldn't be read. Try again, or pick another model.")
+
+
 # ---------- ranking ----------
 SYSTEM = (
     "You help a university student find the course material they need for one task (an assignment, lab, "
@@ -495,6 +549,8 @@ def build_prompt(task, description, candidates):
             bits.append("contains: " + c["contains"])
         if c.get("reasons"):
             bits.append("found because: " + "; ".join(c["reasons"][:2]))
+        if c.get("ai_link"):
+            bits.append("an earlier search of the course linked it to this task: " + c["ai_link"])
         if c.get("excerpt"):
             bits.append("text: " + c["excerpt"])
         lines.append(" | ".join(b.replace("\n", " ") for b in bits))
@@ -509,25 +565,11 @@ def build_prompt(task, description, candidates):
 
 
 def parse_ranking(text, ids):
-    """[(short id, score 0-10, reason)] from the AI's answer; ids not in the list are ignored."""
-    text = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.M).strip()
-    data = None
-    for start, end in (("{", "}"), ("[", "]")):
-        i, j = text.find(start), text.rfind(end)
-        if i != -1 and j > i:
-            try:
-                data = json.loads(text[i:j + 1])
-                break
-            except ValueError:
-                continue
-    if isinstance(data, dict):
-        data = data.get("ranking") or data.get("results") or data.get("candidates")
-    if not isinstance(data, list):
-        raise AIError("The AI's answer couldn't be read. Try again, or pick another model.")
+    """([(short id, score 0-10, reason)], whole) from the AI's answer; ids not in the list are ignored. An empty list
+    means the AI found nothing useful. whole: see read_rows."""
+    data, whole = read_rows(text, ("ranking", "results", "candidates"), "id")
     out, seen = [], set()
     for row in data:
-        if not isinstance(row, dict):
-            continue
         cid = str(row.get("id") or "").strip()
         if cid not in ids or cid in seen:
             continue
@@ -538,9 +580,9 @@ def parse_ranking(text, ids):
         seen.add(cid)
         reason = " ".join(str(row.get("reason") or "").split())[:200]
         out.append((cid, score, reason))
-    if not out and ids:
+    if not out and data:
         raise AIError("The AI's answer didn't rate any of the candidates. Try again, or pick another model.")
-    return out
+    return out, whole
 
 
 AI_MAIN, AI_MAYBE = 6, 3
@@ -548,7 +590,7 @@ AI_MAIN, AI_MAYBE = 6, 3
 
 def merge(candidates, ids, ranking, rule_main):
     """The material lists after ranking: {"main", "maybe"}. The AI decides the order; a candidate the rules
-    were sure about never disappears (at worst it moves to "maybe")."""
+    were sure about, or that the AI linked to the task before, never disappears (at worst it moves to "maybe")."""
     rated = {cid: (score, reason) for cid, score, reason in ranking}
     main, maybe = [], []
     for cid, c in ids.items():
@@ -560,7 +602,7 @@ def merge(candidates, ids, ranking, rule_main):
         row.pop("contains", None)
         if score is not None and score >= AI_MAIN:
             main.append(row)
-        elif (score is not None and score >= AI_MAYBE) or c["score"] >= rule_main:
+        elif (score is not None and score >= AI_MAYBE) or c["score"] >= rule_main or c.get("ai_link"):
             maybe.append(row)
     order = lambda r: (-(r["ai_score"] if r["ai_score"] is not None else -1), -r["score"])  # noqa: E731
     return {"main": sorted(main, key=order)[:15], "maybe": sorted(maybe, key=order)[:10]}
@@ -579,7 +621,7 @@ class Ranker:
         prompt, ids = build_prompt(task, description, candidates)
         if not ids:
             return {"main": [], "maybe": []}, {"model": cfg["model"], "cached": False, "seconds": 0}
-        key = hashlib.sha256(json.dumps([cfg["base_url"], cfg["model"], SYSTEM, prompt]).encode("utf-8")).hexdigest()
+        key = answer_key("rank", cfg, SYSTEM, prompt)
         saved = None if fresh else self.cache.ai_answer(key, ANSWER_TTL)
         if saved:
             ranking, model, seconds, cached = saved["ranking"], saved["model"], 0, True
@@ -588,10 +630,11 @@ class Ranker:
                 raise AIError("Another ranking is still running. Wait for it to finish.")
             try:
                 start = time.time()
-                text, model = client().chat(SYSTEM, prompt)
-                ranking = parse_ranking(text, ids)
+                text, model = client().chat(SYSTEM, prompt, 4000)
+                ranking, whole = parse_ranking(text, ids)
                 seconds, cached = round(time.time() - start, 1), False
-                self.cache.save_ai_answer(key, {"ranking": ranking, "model": model})
+                if whole:
+                    self.cache.save_ai_answer(key, {"ranking": ranking, "model": model})
             finally:
                 self._busy.release()
         ranking = [(cid, score, reason) for cid, score, reason in ranking if cid in ids]
