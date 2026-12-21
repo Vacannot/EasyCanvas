@@ -9,6 +9,7 @@ const docs = {
   tabs: [],           // documents; own: part of the task's material (always has a tab)
   active: null,       // the document shown (its docKey), or null for the material list
   list: null,         // the task's material list (an element), or null outside tasks
+  tool: null,         // makes a button for the bar while a document is open (Rank with AI), or null
   panels: new Map(),  // docKey -> element, for the documents opened here
   last: new Map(),    // key -> the document last shown there (null: the list), to come back to
   wide: false,
@@ -30,7 +31,8 @@ function docFromHref(href) {
 
 // Called by every view: what the pane belongs to now. The same key again (the page was redrawn) keeps the open
 // documents as they are. show: the document to start with when you haven't been here before.
-function setDocs(key, { items = [], list = null, show = null } = {}) {
+function setDocs(key, { items = [], list = null, show = null, tool = null } = {}) {
+  docs.tool = tool;
   const fresh = docs.key !== key;
   if (fresh) {
     docs.key = key;
@@ -151,6 +153,7 @@ function drawDocs() {
         el("button", { type: "button", class: "doc-tab", "aria-pressed": String(docs.active === null), onclick: showDocList }, "All material")) : null,
       docs.tabs.map(tab)),
     el("div", { class: "doc-tools" },
+      current && docs.tool ? docs.tool() : null,
       current ? el("a", { href: docHref(current), class: "doc-page-link" }, "Open as page") : null,
       el("button", { type: "button", class: "quiet", "aria-pressed": String(docs.wide), title: "Give the documents more room, or show the task list again",
                      onclick: toggleWide }, docs.wide ? "Show tasks" : "More room"),

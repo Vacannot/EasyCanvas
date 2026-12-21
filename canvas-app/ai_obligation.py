@@ -15,8 +15,6 @@ the text that was sent (so it can't make up a rule), and the task page shows the
 Your own choice still wins; the AI's (with a quote) comes before the name rules. Answers are kept across syncs
 and removed when the user stops the AI on the course. Before the first run the page shows exactly what is sent.
 """
-import hashlib
-import json
 import re
 import threading
 import time
@@ -127,7 +125,7 @@ def sources(cache, course_id, local_path=None):
 def build_prompt(course_name, srcs, tasks):
     """(prompt, {"t1": task id})."""
     tids, lines = {}, []
-    for n, t in enumerate(tasks[:MAX_TASKS], 1):
+    for n, t in enumerate(ai_files.nearest_tasks(tasks, MAX_TASKS), 1):
         tid = f"t{n}"
         tids[tid] = t["id"]
         bits = [tid, t["name"], t.get("kind") or "assignment"]
@@ -147,27 +145,12 @@ def _norm(s):
 
 
 def parse(text, tids, sent):
-    """[(task id, label, quote)] from the AI's answer. Unknown ids, other labels, and quotes that aren't in the
-    text that was sent are dropped."""
-    text = re.sub(r"^```(?:json)?|```$", "", (text or "").strip(), flags=re.M).strip()
-    data = None
-    for start, end in (("{", "}"), ("[", "]")):
-        i, j = text.find(start), text.rfind(end)
-        if i != -1 and j > i:
-            try:
-                data = json.loads(text[i:j + 1])
-                break
-            except ValueError:
-                continue
-    if isinstance(data, dict):
-        data = data.get("tasks") or data.get("results") or []
-    if not isinstance(data, list):
-        raise ai.AIError("The AI's answer couldn't be read. Try again, or pick another model.")
+    """([(task id, label, quote)], whole) from the AI's answer. Unknown ids, other labels, and quotes that aren't in
+    the text that was sent are dropped. whole: ai.read_rows."""
+    data, whole = ai.read_rows(text, ("tasks", "results"), "task")
     haystack = _norm(sent)
     out, seen = [], set()
     for row in data:
-        if not isinstance(row, dict):
-            continue
         tid, label = str(row.get("task") or "").strip(), str(row.get("label") or "").strip().lower()
         quote = _squeeze(str(row.get("quote") or ""))[:300]
         q = _norm(quote)
@@ -175,7 +158,7 @@ def parse(text, tids, sent):
             continue
         seen.add(tid)
         out.append((tids[tid], label, quote))
-    return out
+    return out, whole
 
 
 # ---------- agreement (separate from "Find where files belong": different text is sent) ----------
@@ -253,24 +236,28 @@ class Classifier:
         try:
             self.running[course_id] = start
             prompt, tids, srcs = self._inputs(course_id)
-            key = hashlib.sha256(json.dumps(["obligation", cfg["base_url"], cfg["model"], SYSTEM, prompt])
-                                 .encode("utf-8")).hexdigest()
+            key = ai.answer_key("obligation", cfg, SYSTEM, prompt)
             saved = None if fresh else self.cache.ai_answer(key, ANSWER_TTL)
             if saved:
                 found, model, cached = [tuple(x) for x in saved["found"]], saved["model"], True
             else:
                 text, model = ai.client().chat(SYSTEM, prompt, 4000)
-                found, cached = parse(text, tids, prompt.split("\n\nTasks:\n")[0]), False
-                self.cache.save_ai_answer(key, {"found": found, "model": model})
+                found, whole = parse(text, tids, prompt.split("\n\nTasks:\n")[0])
+                cached = False
+                if whole:
+                    self.cache.save_ai_answer(key, {"found": found, "model": model})
         finally:
             self.running.pop(course_id, None)
             self._busy.release()
         known = {t["id"] for t in self.cache.tasks(course_id)}
         found = [x for x in found if x[0] in known]
-        self.cache.save_ai_obligation(course_id, found, model, ", ".join(n for n, _ in srcs))
         info = {"at": time.time(), "model": model, "seconds": round(time.time() - start, 1), "cached": cached,
                 "tasks": len(found), "sources": [n for n, _ in srcs]}
-        self.cache.set_state(f"ai_obligation:{course_id}", info)
+        with ai_files.saving:
+            if course_id not in ai_files.opted_in():
+                raise Error(ai_files.STOPPED)
+            self.cache.save_ai_obligation(course_id, found, model, ", ".join(n for n, _ in srcs))
+            self.cache.set_state(f"ai_obligation:{course_id}", info)
         return info
 
 

@@ -242,7 +242,9 @@ dialog .toolbar { justify-content: flex-end; margin: 1.2rem 0 0; }
 .material .why { font-size: .87rem; color: var(--muted); }
 .material .ai-why { color: var(--text); }
 .material details { margin-top: 1rem; }
-.ai-bar, .dl-all-bar { margin: 0 0 .8rem; display: flex; flex-wrap: wrap; gap: .3rem .6rem; align-items: center; }
+.ai-bar { margin: 0 0 1rem; display: flex; flex-wrap: wrap; gap: .5rem .9rem; align-items: center; }
+.ai-bar p, .ai-bar .toolbar { margin: 0; }
+.dl-all-bar { margin: .9rem 0 0; }
 .ratings { display: flex; flex-wrap: wrap; gap: .3rem; }
 .rating { border: 1px solid var(--line); border-radius: 6px; padding: .1rem .5rem; }
 .rating.chosen { border-color: var(--green); box-shadow: inset 0 0 0 1px var(--green); }
@@ -298,7 +300,17 @@ fieldset.reviewed input:disabled, fieldset.reviewed select:disabled, fieldset.re
 
 /* ---------- AI on a course ---------- */
 .ai-course:not(:empty) { background: var(--panel); border-radius: 12px; padding: 1rem 1.2rem; }
-.ai-course p { margin: .5rem 0 0; }
+.ai-course p { margin: 0 0 .8rem; }
+.ai-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem 1rem; margin-bottom: .5rem; }
+.ai-course h2 { margin: 0 0 .3rem; font-size: 1.1rem; }
+.ai-head h2 { margin: 0; }
+.ai-course .row { align-items: center; }
+.ai-course .row .error { margin: .3rem 0 0; }
+.ai-course .rows > :last-child, .ai-course .rows > :last-child .row { border-bottom: 0; padding-bottom: 0; }
+@container page (max-width: 34rem) {  /* no room beside the text: the button goes under it */
+  .ai-course .row { grid-template-columns: minmax(0, 1fr); gap: .5rem; }
+  .ai-course .row .right { text-align: left; }
+}
 .ai-progress { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
 .ai-progress progress { width: min(18rem, 100%); height: .6rem; }
 dialog.ai-preview { width: min(48rem, 100vw - 2rem); }

@@ -66,8 +66,9 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   the first run you see exactly what will be sent: the course's task names and file names with their
   module and folder, and the first lines of each task's description only if you tick that. The files it
   finds show on the task's page under "Material for this task", marked **Suggested by AI** with the AI's
-  reason; **Remove** takes away a wrong one for good. **Stop** turns it off for the course again.
-  Below it, **Let it read files you've downloaded…** (a second choice, off until you confirm it) also sends
+  reason: the ones it's sure about in the main list, the others under "Maybe related". "Rank with AI" uses them too.
+  **Remove** takes away a wrong one for good. **Stop using AI here** turns it off for the course again.
+  Below it, **Read files you've downloaded** (a second choice, off until you confirm it) also sends
   the start of the text of the files you downloaded from that course (PDF, Word, PowerPoint, Excel, text
   and code, and what's inside zip files), both for "Find where files belong" and for "Rank with AI" on that
   course's tasks. It finds more that way, for example when the lab instructions say which zip you need.

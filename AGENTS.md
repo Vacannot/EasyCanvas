@@ -370,6 +370,23 @@ _Last updated: 2026-12-21_
   of known names are used). `theme.js` turns it into a `<style id="colours">` on the page and in every Canvas text frame,
   before the first paint. It warns when text gets under 4.5:1, and then the Appearance section itself keeps the theme's own
   colours, so you can always undo. The browser's PDF viewer has its own colours, which the app can't change.
+- **AI more prominent (2026-12-21, asked by the user):** all AI page code is in `web/js/ai.js`. The AI box is first on a course's
+  Overview, one row per job (connect files, required or optional, read downloaded files). "Rank with AI" is the main
+  button above a task's material and in the document bar; the answer also orders the document tabs and is kept while
+  the app is open (`aiRanks`). An AI error on a course now stays on screen (the progress timer used to wipe it).
+- **AI review and fixes (2026-12-21, asked by the user; `AIReviewTests`):**
+  - `ai.load_config` must list every key in `data/ai.json`, or saving drops it (`read_files` was lost that way).
+  - Saved answers: `ai.answer_key` includes the provider (the command-line tools shared answers before).
+  - All three questions read answers with `ai.read_rows`: an empty list is an answer, a bare list works, and of an answer cut
+    off half-way the complete rows are used but the answer isn't saved. Ranking may use 4,000 tokens (was 1,500).
+  - The OpenAI client asks again with `max_completion_tokens`, or without `temperature`, when a model says it refuses them.
+  - A dropped connection is an `AIError` in plain words.
+  - Courses over the task limit send what's still to come, then undated, then most recently due (`ai_files.nearest_tasks`).
+  - Stop: runs check the opt-in again before each part and, under `ai_files.saving`, before storing anything.
+  - Links from "Find where files belong": score >= `ai_files.SURE` (8) go in the task's main list (so they get a tab), the rest
+    stay under "Maybe related". They're candidates in "Rank with AI" and are never lost by it.
+  - Ideas not built: a "Set up AI" line on the course page when there's no provider; a smaller default model for
+    Anthropic. **Still not run against a real AI.**
 - **Exam dates (looked into 2026-12-19, not built):** in the user's Canvas, calendar events have no exams (21 events:
   labs, drop-ins); Chalmers digital exams show up as their own "course" named with the date (e.g. "TMV157 0112
   Ordinarie tentamen (2026-10-29, 14:00)"); page and announcement texts mention exams, but mostly old ones (past

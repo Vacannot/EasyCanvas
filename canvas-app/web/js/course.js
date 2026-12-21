@@ -281,7 +281,7 @@ async function renderCourse(id, tab) {
     }),
     courseTabs(id, tab), body);
   const here = () => location.hash === want && body.isConnected;  // false: the user moved on meanwhile
-  if (tab === "tasks") fill(body, overview(id), aiCourseControl(id));  // home.js; the tasks are in the list beside it
+  if (tab === "tasks") fill(body, aiCourseControl(id), overview(id));  // ai.js, home.js; the tasks are in the list beside it
   let m;
   try {
     m = await courseMaterial(id);
@@ -326,118 +326,6 @@ async function renderPage(courseId, url, into) {
     }),
     p.locked ? el("p", { class: "note" }, "This page is locked in Canvas.") : null,
     p.fetched ? contentFrame(p.html, "This page is empty.") : empty("This page's text isn't synced yet. Press Sync."));
-}
-
-// ---------- AI work on one course (ai_files.py) ----------
-// Shown only when an AI provider is set up. The AI works only on courses the user turns it on for, and only
-// when they press "Find where files belong". Before the first run the exact text to be sent is shown.
-function aiCourseControl(courseId) {
-  const box = el("div", { class: "ai-course" });
-  const refresh = () => api(`/api/ai/course?id=${courseId}`).then(show).catch(() => {});
-  const show = (s) => {
-    if (!s.ready) { box.replaceChildren(); return; }
-    if (!s.opted_in) {
-      fill(box, action("Let AI work on this course", async () => show(await post("/api/ai/course", { course_id: courseId, on: true }))),
-        el("span", { class: "muted" }, " It can then look for files that belong to tasks but were put somewhere else. Nothing is sent until you ask."));
-      return;
-    }
-    if (s.running) {  // the AI is at work (maybe started before you came to this page): show how far, ask again in a second
-      const { done, total, seconds, label } = s.running;
-      const bar = el("progress", { max: total, "aria-label": "How far the AI has got" });
-      if (total > 1) bar.value = done;  // one part: the bar just moves until the answer comes
-      fill(box, el("div", { class: "ai-progress" }, bar,
-        el("span", { class: "muted", role: "status" },
-          `${label || `Asking the AI${total > 1 ? `: part ${Math.min(done + 1, total)} of ${total}` : ""}`} · ${seconds} s`)));
-      setTimeout(() => { if (box.isConnected) refresh(); }, 1000);
-      return;
-    }
-    const last = s.last_run;
-    fill(box,
-      el("span", {}, "AI works on this course. "),
-      last ? el("span", { class: "muted" }, `${s.links} file${s.links === 1 ? "" : "s"} connected to tasks, by ${last.model} ${relativeTime(last.at)}. `)
-           : el("span", { class: "muted" }, "Not run yet. "),
-      action(last ? "Look again" : "Find where files belong", () => aiCourseRun(courseId, show, refresh, box, !!(last && last.more), !!last)),
-      action("Stop", async () => show(await post("/api/ai/course", { course_id: courseId, on: false })), "link"),
-      aiObligationLine(courseId),  // obligation.js
-      aiReadFilesLine(courseId, s, show));
-  };
-  refresh();
-  return box;
-}
-
-// The second opt-in: let the AI read the text of files you downloaded from this course (off until you say so).
-function aiReadFilesLine(courseId, s, show) {
-  const set = async (on) => {
-    if (on && !await ask("Let the AI read the files you've downloaded from this course?\n\n" +
-        "When you press “Find where files belong” here, or “Rank with AI” on one of this course's tasks, the app will " +
-        "also send the start of the text of each file you've downloaded from this course (PDF, Word, PowerPoint, " +
-        "Excel, text and code files, and the list of what's in zip files) to the AI service you set up.\n\n" +
-        "Files you haven't downloaded are never read, and nothing is downloaded for this. Course files can contain " +
-        "things you'd rather not share. You can turn this off at any time.\n\n" +
-        "Before the next run you'll see exactly what will be sent.", { ok: "Let it read them" })) return;
-    show(await post("/api/ai/course/read-files", { course_id: courseId, on, confirm: on }));
-  };
-  return el("p", { class: "small ai-read-files" }, s.reads_files
-    ? [el("span", {}, "The AI also reads the text of files you've downloaded from this course. "),
-       action("Stop reading files", () => set(false), "link")]
-    : [el("span", { class: "muted" }, "The AI sees file names only. "),
-       action("Let it read files you've downloaded…", () => set(true), "link"),
-       el("span", { class: "muted" }, " It finds more that way, for example when the instructions say which files you need.")]);
-}
-
-async function aiCourseRun(courseId, show, refresh, box, more, fresh) {
-  const send = (extra) => {
-    const run = fetch("/api/ai/course/run", { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" },
-                                             body: JSON.stringify({ course_id: courseId, more, fresh, ...extra }) });
-    setTimeout(refresh, 400);  // the progress bar takes over while the AI works
-    return run.then(async (resp) => ({ resp, body: await resp.json().catch(() => ({})) }));
-  };
-  const failed = async (message) => {
-    await refresh();
-    box.append(el("p", { class: "error" }, message));
-  };
-  let { resp, body } = await send({});
-  if (body.needs_agreement) {
-    const choice = await aiPreviewDialog(courseId, more);
-    if (!choice) return;
-    more = choice.more;
-    ({ resp, body } = await send({ more: choice.more, agree: true }));
-  }
-  if (!resp.ok) { await failed(body.error || `HTTP ${resp.status}`); return; }
-  show(body);
-}
-
-// Shows exactly what will be sent; resolves to { more } when the user agrees, or null.
-// opts (for other AI runs on a course): { url: preview address, send: button text } — then without the checkbox.
-function aiPreviewDialog(courseId, more, opts = {}) {
-  return new Promise((resolve) => {
-    const note = el("p", {});
-    const text = el("pre", { class: "ai-preview-text", tabindex: "0" }, "Loading…");
-    const load = async () => {
-      try {
-        const p = await api(opts.url || `/api/ai/course/preview?id=${courseId}&more=${box.checked ? 1 : 0}`);
-        note.textContent = p.note;
-        text.textContent = [`Instructions to the AI:\n${p.system}`,
-          ...p.prompts.map((t, i) => (p.prompts.length > 1 ? `Question ${i + 1} of ${p.prompts.length}:\n` : "Question:\n") + t)].join("\n\n");
-      } catch (e) {
-        text.textContent = e.message;
-      }
-    };
-    const box = el("input", { type: "checkbox", checked: more, onchange: load });
-    const dlg = el("dialog", { class: "ai-preview", "aria-label": "What will be sent to the AI" },
-      el("h2", {}, "What will be sent to the AI"),
-      note,
-      opts.url ? null : el("label", {}, box, " Also send the first lines of each task's description (helps the AI, but sends more)"),
-      text,
-      el("div", { class: "toolbar" },
-        button(opts.send || "Send and find where files belong", () => { dlg.close(); resolve({ more: box.checked }); }),
-        button("Cancel", () => { dlg.close(); resolve(null); }, "link")));
-    dlg.addEventListener("cancel", () => resolve(null));
-    dlg.addEventListener("close", () => dlg.remove());
-    document.body.append(dlg);
-    dlg.showModal();
-    load();
-  });
 }
 
 // Your own name for a course, only in the app (Canvas keeps its name; syncing doesn't undo yours).

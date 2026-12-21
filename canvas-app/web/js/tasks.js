@@ -76,58 +76,36 @@ function materialDoc(c, courseId) {
 
 function materialRow(c, courseId, taskId) {
   const marks = [c.type === "file" ? null : "page", c.locked ? "locked" : null, c.downloaded ? "downloaded" : null].filter(Boolean).join(", ");
-  const li = el("li", {},
+  return el("li", {},
     el("div", { class: "material-name" }, el("a", { href: docHref(materialDoc(c, courseId)) }, c.name),
       marks ? el("span", { class: "muted small" }, marks) : null),
     c.ai_reason ? el("div", { class: "why ai-why" }, `AI: ${c.ai_reason}`) : null,
     c.ai_link ? el("div", { class: "why ai-why ai-link" }, `Suggested by AI: ${c.ai_link} `,
       action("Remove", async () => {  // a wrong link: gone for good, also when the AI looks again
         await post("/api/ai/link/remove", { task_id: taskId, file_id: c.id });
-        const drawer = li.closest("details.maybe");
-        if (c.reasons.length) li.querySelector(".ai-link").remove(); else li.remove();
-        if (drawer) {  // keep the drawer's count right
-          const left = drawer.querySelectorAll("ul.material-list > li").length;
-          drawer.querySelector("summary").textContent = `Maybe related (${left})`;
-          if (!left) drawer.querySelector("ul.material-list")?.replaceWith(el("p", { class: "empty" }, "Nothing here for this task."));
-        }
+        forgetAiLink(taskId, c.id);  // ai.js
+        await refreshTaskMaterial();
       }, "link")) : null,
     c.reasons.length ? el("div", { class: "why" }, c.reasons.join(" · ")) : null);
-  return li;
 }
 
-function materialPanel(t, ranked) {
-  const m = ranked ? ranked.material : t.material;
+// The list in the order it's shown in: the AI's when it has ranked this task (ai.js), else the rules'
+const materialOf = (t) => rankOf(t.id).result?.material || t.material;
+
+function materialPanel(t) {
+  const ranked = Boolean(rankOf(t.id).result), m = materialOf(t);
   const panel = el("div", { class: "material" });
-  const rerender = (r) => panel.replaceWith(materialPanel(t, r));
-  const rankWithAgreement = async (fresh) => {
-    const resp = await fetch("/api/rank", { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" },
-                                            body: JSON.stringify({ task_id: t.id, fresh }) });
-    const body = await resp.json().catch(() => ({}));
-    if (body.needs_agreement) {
-      if (!await ask(`Rank this task's material with AI?\n\n${body.note}`, { ok: "Rank with AI" })) return;
-      rerender(await post("/api/rank", { task_id: t.id, fresh, agree: true }));
-      return;
-    }
-    if (!resp.ok) throw new Error(body.error || `HTTP ${resp.status}`);
-    rerender(body);
-  };
-  let aiBar = null;
-  if (ranked) {
-    aiBar = el("div", { class: "ai-bar" },
-      el("span", { class: "muted" }, `Ranked by ${ranked.model}${ranked.cached ? " (saved answer)" : ` in ${ranked.seconds} s`}. `),
-      button("Rules' order", () => rerender(null), "link"),
-      action("Ask again", () => rankWithAgreement(true), "link"));
-  } else if (t.ai_ready && (t.material.main.length || t.material.maybe.length)) {
-    aiBar = el("div", { class: "ai-bar" }, action("Rank with AI", () => rankWithAgreement(false)));
-  }
-  const anyFile = [...m.main, ...m.maybe, ...(t.material.ai || [])].some((c) => c.type === "file");
+  // the AI's less certain links, unless its ranking already placed them
+  const placed = new Set([...m.main, ...m.maybe].filter((c) => c.type === "file").map((c) => c.id));
+  const links = (t.material.ai || []).filter((c) => !placed.has(c.id));
+  const anyFile = [...m.main, ...m.maybe, ...links].some((c) => c.type === "file");
   fill(panel,
     el("h2", {}, "Material for this task"),
-    aiBar,
-    anyFile ? el("div", { class: "dl-all-bar" }, action("Download all material…", () => downloadAllDialog(t))) : null,
+    rankBar(t),
     m.main.length ? el("ul", { class: "material-list" }, m.main.map((c) => materialRow(c, t.course_id, t.id)))
                   : el("p", { class: "empty" }, ranked ? "The AI didn't find anything that clearly belongs to this task." : "Nothing found that clearly belongs to this task."),
-    maybeDrawer(t, [...(t.material.ai || []), ...m.maybe]));
+    anyFile ? el("div", { class: "dl-all-bar" }, action("Download all material…", () => downloadAllDialog(t))) : null,
+    maybeDrawer(t, [...links, ...m.maybe]));
   return panel;
 }
 
@@ -137,7 +115,7 @@ function maybeDrawer(t, list) {
   return el("details", { class: "maybe", open: "" },
     el("summary", {}, `Maybe related (${list.length})`),
     el("p", { class: "muted small" },
-      "These might belong to this task, but it isn't certain. The AI's guesses are here too, marked “Suggested by AI”: ",
+      "These might belong to this task, but it isn't certain. The AI's less certain guesses are here too, marked “Suggested by AI”: ",
       "press Remove on a wrong one."),
     list.length ? el("ul", { class: "material-list" }, list.map((c) => materialRow(c, t.course_id, t.id)))
                 : el("p", { class: "empty" }, "Nothing here for this task."));
@@ -234,10 +212,12 @@ async function downloadAllDialog(t) {
 const TASK_TABS = 6;  // more tabs than this are harder to look through than the list
 // The task's documents: a tab for the best matches, and the whole list with the reasons.
 function showTaskDocs(t) {
-  const items = t.material.main.slice(0, TASK_TABS).map((c) => materialDoc(c, t.course_id));
-  const ready = t.material.main.find((c) => c.downloaded);  // something to read right away
+  const main_ = materialOf(t).main;
+  const items = main_.slice(0, TASK_TABS).map((c) => materialDoc(c, t.course_id));
+  const ready = main_.find((c) => c.downloaded);  // something to read right away
   setDocs(`task:${t.id}`, { items, list: el("div", { class: "material-host" }, materialPanel(t)),
-                            show: ready ? materialDoc(ready, t.course_id) : null });
+                            show: ready ? materialDoc(ready, t.course_id) : null,
+                            tool: () => (canRank(t) && !rankOf(t.id).result ? rankButton(t) : null) });
 }
 
 // after a download or a delete: the list and its "downloaded" marks, without touching the rest of the page
@@ -245,7 +225,13 @@ async function refreshTaskMaterial() {
   const key = docs.key, m = (key || "").match(/^task:(\d+)$/);
   if (!m) return;
   const t = await api(`/api/task?id=${m[1]}`).catch(() => null);
-  if (t && docs.key === key) showTaskDocs(t);
+  if (!t || docs.key !== key) return;
+  const ranked = rankOf(t.id).result;
+  if (ranked) {  // the AI's list keeps its order; only the marks change
+    const have = new Set((await api("/api/downloads")).files.filter((f) => f.present).map((f) => f.file_id));
+    for (const c of [...ranked.material.main, ...ranked.material.maybe]) if (c.type === "file") c.downloaded = have.has(c.id);
+  }
+  if (docs.key === key) showTaskDocs(t);
 }
 
 async function renderTask(id) {
