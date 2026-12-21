@@ -135,11 +135,12 @@ function contentFrame(html, empty) {
     class: "content", title: "Canvas content",
     sandbox: "allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-top-navigation-by-user-activation",
   });
-  const theme = document.documentElement.dataset.theme;
-  frame.srcdoc = `<!doctype html><html${theme ? ` data-theme="${theme}"` : ""}><head><meta charset="utf-8"><link rel="stylesheet" href="/content.css"></head><body>${html}</body></html>`;
+  const look = frameLook();  // theme.js: light or dark, and the user's colours
+  frame.srcdoc = `<!doctype html><html${look.attr}><head><meta charset="utf-8"><link rel="stylesheet" href="/content.css">${look.style}</head><body>${html}</body></html>`;
   frame.addEventListener("load", () => {
     const doc = frame.contentDocument;
     if (!doc) return;
+    showLook();  // the look may have changed while it loaded
     doc.addEventListener("click", (e) => docLinkClick(e));  // file links open in the document pane (docs.js)
     // the content's own height (scrollHeight is never less than the frame, so short texts never shrank)
     const fit = () => {

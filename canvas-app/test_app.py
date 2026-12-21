@@ -2409,11 +2409,44 @@ class PageTests(unittest.TestCase):
         self.assertIn("(max-width: 1299px)", main)
 
     def test_colours_only_in_tokens(self):
-        """Colours come from tokens.css, so the light and dark looks stay consistent (white behind pictures aside)."""
+        """Colours come from tokens.css, or the user couldn't change them in Settings."""
         web = Path(__file__).parent / "web"
         for name in ("style.css", "content.css"):
-            found = set(re.findall(r"#[0-9a-fA-F]{3,8}\b", (web / name).read_text(encoding="utf-8")))
-            self.assertLessEqual(found, {"#fff"}, name)
+            css = re.sub(r"/\*.*?\*/", "", (web / name).read_text(encoding="utf-8"), flags=re.S)
+            found = re.findall(r"#[0-9a-fA-F]{3,8}\b|\b(?:rgba?|hsla?|oklch)\(|(?<![\w-])(?:white|black)(?![\w-])", css)
+            self.assertEqual(found, [], name)
+            used = set(re.findall(r"var\(--([\w-]+)", css)) - {"font", "badge"}
+            self.assertLessEqual(used, set(self.themes()["workbench"]["light"]), f"{name}: a colour Settings doesn't have")
+
+    def themes(self):
+        js = (Path(__file__).parent / "web" / "js" / "theme.js").read_text(encoding="utf-8")
+        return json.loads(re.search(r"^const PRESETS = (\{.*?^\});", js, re.S | re.M).group(1))
+
+    def test_default_theme_is_the_one_in_tokens(self):
+        css = (Path(__file__).parent / "web" / "tokens.css").read_text(encoding="utf-8")
+        light, dark, chosen = [dict(re.findall(r"--([\w-]+): (#[0-9a-f]{6})", block)) for block in re.split(r"@media|:root\[data", css)]
+        self.assertEqual(light, self.themes()["workbench"]["light"])
+        self.assertEqual(dark, self.themes()["workbench"]["dark"])
+        self.assertEqual(chosen, dark, "dark by the computer and dark by choice are the same")
+
+    def test_ready_made_themes_are_readable(self):
+        """Every text colour has at least 4.5:1 contrast on what's behind it (the list Settings warns about too)."""
+        def light(colour):
+            c = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            r, g, b = [x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b
+        js = (Path(__file__).parent / "web" / "js" / "appearance.js").read_text(encoding="utf-8")
+        pairs = json.loads(re.search(r"const READABLE = (\[.*?\]);", js, re.S).group(1))
+        themes, bad = self.themes(), []
+        for name, theme in themes.items():
+            for look in ("light", "dark"):
+                c = {**themes["workbench"][look], **theme[look]}
+                self.assertEqual(set(c), set(themes["workbench"][look]), name)
+                for a, b in pairs:
+                    hi, lo = sorted((light(c[a]), light(c[b])), reverse=True)
+                    if (hi + 0.05) / (lo + 0.05) < 4.5:
+                        bad.append(f"{name} {look}: {a} on {b} {(hi + 0.05) / (lo + 0.05):.2f}")
+        self.assertEqual(bad, [])
 
 
 class DeleteDownloadsTests(ServerBase):

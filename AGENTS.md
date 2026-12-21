@@ -28,6 +28,8 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
 - The page has four panes ("Workbench", chosen by the user 2026-12-21): menu (`#rail`), task list (`list.js`), the page
   (`#main`), documents (`docs.js`). Build views from the blocks in `ui.js` (`viewHead`, `section`, `row`, `rows`,
   `dataTable`, `disclosure`, `statusBadge`), not from new markup, and take colours only from `tokens.css`.
+- A new colour goes in three places: `tokens.css` (light, and dark twice), `COLOURS` in `theme.js` (its name in Settings) and
+  the "workbench" theme in `PRESETS` there. Tests fail if they differ or if a style sheet has a colour of its own.
 - `app.py` is the API, `server.py` the HTTP server and its safety checks; `sync.py` does the requests and
   `rows.py` turns Canvas's answers into rows.
 - `settings.py` holds the settings (environment variables) and reads the token (`%USERPROFILE%\.canvas_token`).
@@ -362,6 +364,12 @@ _Last updated: 2026-12-21_
   as pages. Setup, settings, grades, quizzes, discussions, groups, people, search and dialogs use the same blocks. System
   font (no web font: nothing is fetched). Checked in the browser on a copy of the real data with stand-in PDFs, light and
   dark, 1440/1150/390 px wide. Not tried: a real quiz attempt or a real hand-in in the new look, Safari, Firefox.
+- **Colours in Settings (2026-12-21, asked by the user):** Settings → Appearance (`appearance.js`) has six ready-made themes
+  (Workbench, Ocean, Forest, Plum, Sepia, High contrast; each light and dark) and a colour picker for all 17 colours,
+  separately for the light and the dark look. Saved in localStorage `colours` ({preset, light, dark}; only `#rrggbb` values
+  of known names are used). `theme.js` turns it into a `<style id="colours">` on the page and in every Canvas text frame,
+  before the first paint. It warns when text gets under 4.5:1, and then the Appearance section itself keeps the theme's own
+  colours, so you can always undo. The browser's PDF viewer has its own colours, which the app can't change.
 - **Exam dates (looked into 2026-12-19, not built):** in the user's Canvas, calendar events have no exams (21 events:
   labs, drop-ins); Chalmers digital exams show up as their own "course" named with the date (e.g. "TMV157 0112
   Ordinarie tentamen (2026-10-29, 14:00)"); page and announcement texts mention exams, but mostly old ones (past

@@ -50,6 +50,9 @@ A fast local view of your Canvas courses in your browser. See [../GOAL.md](../GO
   linked from the course's modules.
 - **Finished courses** (folded away in the list) are those Canvas calls finished, those whose end date has
   passed, and those whose term started more than a year ago. They're fetched once, not on every sync.
+- **Your colours.** Settings → **Appearance**: light or dark, six ready-made colour themes, and a colour picker for every
+  colour in the app (the light and dark looks each have their own). It warns you when text gets hard to read, and you can
+  undo one colour or all of them. Saved in your browser, on this computer only.
 - **AI ranking (optional, off unless you turn it on).** In Settings, choose the AI you already have:
   OpenRouter (a free account and its free models are enough), Anthropic's API, OpenAI, Ollama or
   LM Studio on your own computer (each with your own key, where it needs one), or a command-line tool you're

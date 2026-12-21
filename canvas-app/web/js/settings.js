@@ -69,17 +69,6 @@ function renderSetup() {
   fill(document.getElementById("courses"));
 }
 
-function appearance() {
-  const choose = el("select", { id: "theme", onchange: (e) => {
-    try { if (e.target.value === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", e.target.value); } catch (err) { /* private window */ }
-    applyTheme(e.target.value);
-    route(); // redraw, so Canvas content frames pick up the new look
-  } }, [["system", "Same as this computer"], ["light", "Light"], ["dark", "Dark"]].map(([value, text]) =>
-    el("option", { value, selected: savedTheme() === value }, text)));
-  return section("Appearance",
-    el("p", {}, el("label", { for: "theme" }, "Look: "), choose));
-}
-
 function renderSettings() {
   const st = state.status || {};
   const forget = action("Forget my data…", async () => {
@@ -97,9 +86,9 @@ function renderSettings() {
       el("p", {}, "Connected to ", outLink(st.base_url, st.base_url), "."),
       st.setup?.token_from_env ? el("p", { class: "muted" }, "The token comes from the CANVAS_TOKEN environment variable.")
         : el("p", {}, button("Use a new token", () => { state.status.setup.needed = "new"; renderSetup(); }))),
+    appearance(),  // appearance.js
     aiSettings(),
     whatsNewSettings(),  // changes.js
-    appearance(),
     section("Keyboard shortcuts",
       el("div", { class: "shortcuts" }, SHORTCUTS.flatMap(([keys, what]) =>
         [el("span", {}, keys.split(/\s+/).map((k) => el("kbd", {}, k))), el("span", {}, what)]))),
