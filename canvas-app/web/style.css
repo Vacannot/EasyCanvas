@@ -301,6 +301,7 @@ fieldset.reviewed input:disabled, fieldset.reviewed select:disabled, fieldset.re
 /* ---------- AI on a course ---------- */
 .ai-course:not(:empty) { background: var(--panel); border-radius: 12px; padding: 1rem 1.2rem; }
 .ai-course p { margin: 0 0 .8rem; }
+.ai-course > p:only-child { margin: 0; }  /* the "Set up AI" line */
 .ai-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .3rem 1rem; margin-bottom: .5rem; }
 .ai-course h2 { margin: 0 0 .3rem; font-size: 1.1rem; }
 .ai-head h2 { margin: 0; }

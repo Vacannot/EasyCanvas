@@ -1,7 +1,8 @@
 "use strict";
 // ai.js: Everything the AI does on the page: "Rank with AI" on a task, and the AI box at the top of a course's
-// Overview (find where files belong, find which tasks are required, reading downloaded files). It's shown only when
-// an AI provider is set up in Settings (settings.js). Nothing is sent until the user presses a button.
+// Overview (find where files belong, find which tasks are required, reading downloaded files). Until an AI
+// provider is set up in Settings (settings.js), a course shows only a line that links there. Nothing is sent until the
+// user presses a button.
 
 // A POST whose answer the caller reads itself (it may ask for an agreement instead of failing)
 async function postRaw(path, body) {
@@ -93,7 +94,11 @@ function aiCourseControl(courseId) {
   const show = (s) => {
     aiStatus.set(courseId, s);
     clearTimeout(timer);
-    if (!s.ready) { fill(box); return; }
+    if (!s.ready) {
+      fill(box, el("p", {}, el("a", { href: "#/settings" }, "Set up AI"),
+        " to find files that belong to a task and see which tasks are required. It's optional, and there are free services."));
+      return;
+    }
     if (!s.opted_in) {
       fill(box, el("h2", {}, "AI help for this course"),
         el("p", {}, "The AI can find files that belong to a task but were put somewhere else, and tell which tasks are required. Nothing is sent until you ask."),

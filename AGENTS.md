@@ -385,8 +385,9 @@ _Last updated: 2026-12-21_
   - Stop: runs check the opt-in again before each part and, under `ai_files.saving`, before storing anything.
   - Links from "Find where files belong": score >= `ai_files.SURE` (8) go in the task's main list (so they get a tab), the rest
     stay under "Maybe related". They're candidates in "Rank with AI" and are never lost by it.
-  - Ideas not built: a "Set up AI" line on the course page when there's no provider; a smaller default model for
-    Anthropic. **Still not run against a real AI.**
+  - 2026-12-22: with no provider, a course's Overview shows a "Set up AI" line that links to Settings. Anthropic's default
+    model is `claude-haiku-5-5` (was Opus 5.5; a model already saved stays). **Still not run against a real AI.**
+- **Quizzes work** (tested by the user, said 2026-12-22). A real hand-in is still untried.
 - **Exam dates (looked into 2026-12-19, not built):** in the user's Canvas, calendar events have no exams (21 events:
   labs, drop-ins); Chalmers digital exams show up as their own "course" named with the date (e.g. "TMV157 0112
   Ordinarie tentamen (2026-10-29, 14:00)"); page and announcement texts mention exams, but mostly old ones (past
