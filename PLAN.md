@@ -385,7 +385,7 @@ these, but with packages (PyMuPDF, BeautifulSoup, markdownify).
 
 > **Status (2026-12-18): 4.1 and 4.2 done.** Decision 5: OpenRouter first. `ai.py` has three backends:
 > every OpenAI-compatible service (OpenRouter, OpenAI, Ollama, LM Studio), Anthropic's Messages API
-> (default `claude-opus-5-5`, effort low, refusal fallbacks on), and command-line tools (Claude Code, Codex,
+> (default `claude-haiku-5-5`, effort low, refusal fallbacks on for the models that take them), and command-line tools (Claude Code, Codex,
 > agy). Claude Code and agy were tried for real on a made-up task (4.5 s and 10 s, sensible order);
 > Codex isn't installed here, so it's untried.
 > Default model `openrouter/free` (OpenRouter picks a free model); "List the free models" shows the

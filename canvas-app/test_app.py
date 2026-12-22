@@ -1603,8 +1603,15 @@ class AITests(ServerBase):
     def test_anthropic(self):
         root = self.ai.url[:-3]  # the fake's address without /v1
         status, out = self.post("/api/ai", {"provider": "anthropic", "base_url": root, "key": self.KEY})
-        self.assertEqual((status, out["model"], out["ready"]), (200, "claude-opus-5-5", True))
+        self.assertEqual((status, out["model"], out["ready"]), (200, "claude-haiku-5-5", True))
         self.ai.reply = '{"ok": true}'
+        status, out = self.post("/api/ai/test", {})
+        self.assertEqual((status, out["model"]), (200, "claude-haiku-5-5"), out)
+        body = self.ai.requests[-1][3]
+        self.assertEqual(body["output_config"], {"effort": "low"})
+        self.assertNotIn("fallbacks", body, "the default model doesn't take them")
+        # a model that takes refusal fallbacks
+        self.post("/api/ai", {"provider": "anthropic", "base_url": root, "model": "claude-opus-5-5"})
         status, out = self.post("/api/ai/test", {})
         self.assertEqual((status, out["model"]), (200, "claude-opus-5-5"), out)
         method, path, headers, body = self.ai.requests[-1]

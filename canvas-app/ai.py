@@ -40,7 +40,7 @@ PROVIDERS = {
                    "note": "“openrouter/free” lets OpenRouter pick one of its free models each time. Free models "
                            "allow a limited number of requests per day."},
     "anthropic": {"kind": "anthropic", "label": "Anthropic (Claude API)", "base_url": "https://api.anthropic.com",
-                  "model": "claude-opus-5-5", "key": "required", "key_url": "https://platform.claude.com",
+                  "model": "claude-haiku-5-5", "key": "required", "key_url": "https://platform.claude.com",
                   "note": "Needs an API key from the Claude Console. API use is billed by Anthropic separately "
                           "from a Claude subscription; to use your subscription instead, choose Claude Code."},
     "claude-code": {"kind": "cli", "tool": "claude", "label": "Claude Code (your Claude subscription)",
