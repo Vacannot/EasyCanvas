@@ -1,8 +1,9 @@
 "use strict";
 // quiz.js: Taking a classic quiz in the app (the server's quizzes.py talks to Canvas). Starting an attempt and
-// turning it in are confirmed first; answers are saved in Canvas as you go, so leaving the page loses nothing.
+// turning it in are confirmed first; answers are saved in Canvas as you go.
 
-// Canvas gives untimed attempts an end years away; show a deadline only when it's real.
+// When an open attempt's time runs out, for showing the date only (renderAttempt has the clock). Canvas gives untimed
+// attempts an end years away.
 function realEnd(endAt, timeLimit) {
   if (!endAt) return null;
   const end = new Date(endAt).getTime();
@@ -143,66 +144,254 @@ function questionControls(question) {
   }
 }
 
-// Essay answers come back from Canvas as HTML; the box shows them as plain text.
+// Canvas keeps essay answers as HTML. The box shows them as plain text …
 function content_text(html) {
   const doc = new DOMParser().parseFromString(String(html), "text/html");
-  return doc.body.textContent || "";
+  for (const x of doc.querySelectorAll("br")) x.replaceWith("\n");
+  for (const x of doc.querySelectorAll("p, div, li, pre")) {
+    if (x.nextSibling && !/^\s*\n/.test(x.nextSibling.textContent)) x.after("\n");
+  }
+  return (doc.body.textContent || "").replaceAll("\u00a0", " ");
 }
 
+// … and sends them as HTML: as plain text, "a<b" would lose what comes after it, and the lines would run together.
+function forCanvas(question, answer) {
+  if (question.type !== "essay_question" || !answer) return answer;
+  return answer.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    .replace(/ (?= )/g, "&nbsp;").replaceAll("\n", "<br>");
+}
+
+// Like api() and post() in core.js, but the error also has the answer's status and what it says about the attempt.
+async function quizCall(path, body = null) {
+  let resp;
+  try {
+    resp = await fetch(path, body && { method: "POST", headers: { "X-Canvas-App": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  } catch { throw new Error("The app doesn't answer. Is it still running?"); }
+  const out = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw Object.assign(new Error(out.error || `HTTP ${resp.status}`), { status: resp.status, body: out });
+  return out;
+}
+
+// What can go wrong while you take a quiz must not cost you an answer:
+// - An answer that couldn't be saved is tried again by itself, less and less often, also when you've left the quiz's view
+//   (its form stays in quizForms, and comes back when you do).
+// - The time left is Canvas's, counted by performance.now(): this computer's clock may be wrong. Before anything is
+//   turned in because the time is over, Canvas is asked whether it really is.
+// - Every request names the attempt. When it's over (another tab, Canvas itself) the form is locked, and says which
+//   answers Canvas didn't get.
+const quizForms = new Map(); // "quiz attempt" -> { unsaved(), save(), show(box, timeLeft), wake() }
+const RETRY_FIRST = 5000, RETRY_MAX = 60000; // ms
+
+window.addEventListener("beforeunload", (e) => {
+  for (const f of quizForms.values()) if (f.unsaved()) { f.save(); e.preventDefault(); }
+});
+window.addEventListener("online", () => { for (const f of quizForms.values()) f.save(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") for (const f of quizForms.values()) f.wake();
+});
+
 function renderAttempt(q, attempt, box, timeLimit) {
+  const n = attempt.attempt, questions = attempt.questions;
+  const kept = quizForms.get(`${q.id} ${n}`);
+  if (kept?.unsaved()) { kept.show(box, attempt.time_left); return; }  // it has answers Canvas doesn't
   const form = el("form", { class: "quiz-form", onsubmit: (e) => e.preventDefault() });
   const status = el("span", { class: "quiz-status muted", role: "status" });
   const clock = el("span", { class: "quiz-clock" });
-  const dirty = new Set();
-  let timer = null, saving = Promise.resolve(), finished = false;
-  const questions = attempt.questions;
+  const trouble = el("div", { role: "alert" });  // why it wasn't turned in, and what you can do
+  const dirty = new Set(), sending = new Set();  // question ids: not saved, being saved
+  const has = new Map();  // question id -> the answer Canvas has, as JSON; not there: not known
+  const mine = (id) => JSON.stringify(readAnswer(form, byId(id)));
   const counted = questions.filter((x) => x.answerable);
+  let timer = null, saving = Promise.resolve(), problem = null, wait = RETRY_FIRST;
+  let finished = false, turning = false, told = false;
 
-  const save = () => {
-    if (!dirty.size) return saving;
-    const ids = [...dirty];
-    dirty.clear();
-    const answers = ids.map((id) => {
-      const question = questions.find((x) => x.id === id);
-      return { id, answer: readAnswer(form, question) };
-    });
-    status.textContent = "Saving…";
-    saving = saving.then(() => post("/api/quiz/answer", { quiz_id: q.id, answers }))
-      .then(() => { status.textContent = `Saved in Canvas at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`; status.className = "quiz-status muted"; })
-      .catch((e) => { ids.forEach((id) => dirty.add(id)); status.textContent = `Not saved: ${e.message}`; status.className = "quiz-status error"; });
-    return saving;
+  const shown = () => document.contains(form);
+  const byId = (id) => questions.find((x) => x.id === id);
+  const names = () => {
+    const at = questions.flatMap((x, i) => (dirty.has(x.id) ? [i + 1] : []));
+    return at.length === 1 ? `question ${at[0]}` : `questions ${at.slice(0, -1).join(", ")} and ${at.at(-1)}`;
   };
-  const changed = (id) => { dirty.add(id); clearTimeout(timer); timer = setTimeout(save, 700); };
+  const say = (text, bad = false) => {
+    if (status.textContent !== text) status.textContent = text;
+    status.className = `quiz-status ${bad ? "error" : "muted"}`;
+  };
+  // for when the form is out of sight: the answers themselves, as far as they're text
+  const unsavedTexts = () => questions.filter((x) => dirty.has(x.id)).map((x) => [x, readAnswer(form, x)])
+    .filter(([, answer]) => typeof answer === "string" && answer).map(([x, answer]) => `Question ${questions.indexOf(x) + 1}: ${answer}`);
 
-  const turnIn = async (auto) => {
-    if (finished) return;
+  // ---------- saving ----------
+  const saveNow = async () => {
     clearTimeout(timer);
-    await save();
-    if (!auto) {
-      const missing = counted.filter((x) => !answered(x, readAnswer(form, x))).length;
-      const msg = `Turn in this attempt?\n\nYou can't change your answers after that.${missing ? `\n\n${missing} question${missing > 1 ? "s are" : " is"} not answered.` : ""}`;
-      if (!await ask(msg, { ok: "Turn in" })) return;
+    if (finished || turning || !dirty.size) return;
+    if (!problem) say("Saving…");
+    // after a failure one by one: Canvas may refuse them all because of one
+    const batches = problem ? [...dirty].map((id) => [id]) : [[...dirty]];
+    problem = null;
+    for (const ids of batches) {
+      const answers = ids.map((id) => ({ id, answer: readAnswer(form, byId(id)) }));
+      let failure = null;
+      ids.forEach((id) => { dirty.delete(id); sending.add(id); });  // changed again meanwhile: dirty again
+      try {
+        await quizCall("/api/quiz/answer", { quiz_id: q.id, attempt: n,
+          answers: answers.map((a) => ({ id: a.id, answer: forCanvas(byId(a.id), a.answer) })) });
+      } catch (e) {
+        failure = problem = e;
+        ids.forEach((id) => { dirty.add(id); has.delete(id); });
+      }
+      if (!failure) for (const { id, answer } of answers) has.set(id, JSON.stringify(answer));
+      ids.forEach((id) => sending.delete(id));
+      if (failure?.body?.finished) { ended(failure.message); return; }
+      if (failure && !failure.body?.refused) break;  // no connection …: the others would fail too
     }
-    finished = true;
-    let r;
-    try {
-      r = await post("/api/quiz/turn-in", { quiz_id: q.id, confirm: true });
-    } catch (e) {
-      finished = false;
-      status.textContent = `Not turned in: ${e.message}`;
-      status.className = "quiz-status error";
+    if (!problem) {
+      wait = RETRY_FIRST;
+      fill(trouble);
+      say(`Saved in Canvas at ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`);
       return;
     }
-    const score = r.score !== null && r.score !== undefined
-      ? `Your score: ${num(r.score)}${r.points ? ` / ${num(r.points)}` : ""}.` : "Canvas will show the score when the quiz allows it.";
-    const reviewSlot = el("div");
-    fill(box, el("h2", {}, "Turned in"),
-      el("p", {}, auto ? "Time ran out, so your saved answers were turned in. " : "", score),
-      el("p", { class: "toolbar" }, button("See your answers", () => renderReview(q, r.attempt, reviewSlot), "primary"),
-        button("Back to the quiz", () => route())),
-      reviewSlot);
+    say(`Not saved in Canvas yet: ${names()}. ${problem.message} The app keeps trying.`, true);
+    timer = setTimeout(save, wait);
+    wait = Math.min(wait * 2, RETRY_MAX);
+    if (!shown() && !told) {
+      told = true;
+      tell(`Your last answers to “${q.title}” aren't saved in Canvas yet\n\n${problem.message}\n\nThe app keeps trying while it's open. Go back to the quiz to see them.`);
+    }
+  };
+  const save = () => (saving = saving.then(saveNow));
+  const changed = (id) => {
+    if (finished) return;
+    // leaving a box says "changed" once more, also for what's saved already
+    if (!sending.has(id) && has.get(id) === mine(id)) { dirty.delete(id); return; }
+    dirty.add(id);
+    clearTimeout(timer);
+    timer = setTimeout(save, 700);
   };
 
+  // ---------- the end ----------
+  const lock = () => {
+    finished = true;
+    for (const t of [timer, clockTimer, askTimer]) clearTimeout(t);
+    for (const x of form.querySelectorAll("input, textarea, select")) {
+      if (x.matches("textarea, .quiz-text, .quiz-number")) x.readOnly = true;  // can still be selected and copied
+      else x.disabled = true;
+    }
+  };
+  // the last lines of a finished attempt: what Canvas didn't get stays on the page
+  const after = () => {
+    const review = el("div");
+    return [
+      dirty.size ? el("p", { class: "error" }, `Canvas didn't get your last answer to ${names()}. What you wrote is still shown below.`) : null,
+      el("p", { class: "toolbar" }, button("See your answers", () => renderReview(q, n, review), "primary"),
+        button("Back to the quiz", () => route())),
+      review, dirty.size ? form : null];
+  };
+  // over without this page having done it: turned in in another tab or in Canvas, or its time ran out
+  const ended = (message) => {
+    const seen = shown(), texts = unsavedTexts();
+    lock();
+    fill(box, el("h2", {}, `Attempt ${n}`), el("p", { class: "note", role: "alert" }, message), after());
+    if (!seen && dirty.size) tell([`Some answers to “${q.title}” weren't saved in Canvas`, message, `Canvas didn't get your last answer to ${names()}.`, ...texts].join("\n\n"));
+  };
+
+  // auto: the time is over (checkTime has asked Canvas). without: also without the answers that couldn't be saved.
+  const turnIn = async (auto, without = false) => {
+    if (finished || turning) return;
+    await save();
+    if (auto && dirty.size) await save();  // once more, one by one
+    if (finished || turning) return;
+    if (!auto) {
+      if (dirty.size && !without) {
+        fill(trouble, el("p", { class: "error" }, `Your last answers couldn't be saved in Canvas, so nothing was turned in. Not saved: ${names()}.`),
+          el("div", { class: "toolbar" }, action("Try again", () => turnIn(false), "primary"),
+            action("Turn in without them…", () => turnIn(false, true))));
+        return;
+      }
+      const missing = counted.filter((x) => !answered(x, readAnswer(form, x))).length;
+      const lines = [dirty.size ? "Turn in without your last answers?" : "Turn in this attempt?"];
+      if (dirty.size) lines.push(`Canvas doesn't have your last answer to ${names()}, so it won't count.`);
+      lines.push("You can't change your answers after that.");
+      if (missing) lines.push(`${missing} question${missing > 1 ? "s are" : " is"} not answered.`);
+      if (!await ask(lines.join("\n\n"), dirty.size ? { ok: "Turn in without them", danger: true } : { ok: "Turn in" })) return;
+      if (finished || turning) return;  // the time ran out while you were asked
+    }
+    turning = form.inert = true;  // nothing is written that Canvas couldn't get any more
+    await saving;  // one that was under way
+    let r;
+    try {
+      if (finished) return;
+      r = await quizCall("/api/quiz/turn-in", { quiz_id: q.id, attempt: n, confirm: true });
+    } catch (e) {
+      if (e.body?.finished) { ended(e.message); return; }
+      say(e.status && !e.body?.unsure ? `Not turned in: ${e.message}` : e.message, true);
+      if (dirty.size) timer = setTimeout(save, wait);
+      if (end !== null) askLater();
+      return;
+    } finally {
+      turning = form.inert = false;
+    }
+    lock();
+    const score = r.score !== null && r.score !== undefined
+      ? `Your score: ${num(r.score)}${r.points ? ` / ${num(r.points)}` : ""}.` : "Canvas will show the score when the quiz allows it.";
+    fill(trouble);
+    fill(box, el("h2", {}, "Turned in"),
+      el("p", {}, auto ? "Time ran out, so your saved answers were turned in. " : "", score), after());
+  };
+
+  // ---------- the clock ----------
+  let end = null;  // when the time is over, by performance.now(); null: no deadline worth showing
+  let clockTimer = null, askTimer = null, askWait = RETRY_FIRST, asking = false, askedAt = Date.now(), last = null;
+
+  const setTime = (left) => {
+    // Canvas gives untimed attempts an end years away
+    const real = left !== null && left !== undefined && (Boolean(timeLimit) || left < 24 * 3600);
+    end = real ? performance.now() + left * 1000 : null;
+    askedAt = Date.now();
+    last = null;
+    clearTimeout(clockTimer);
+    if (real) tick(); else clock.textContent = "";
+  };
+  const tick = () => {
+    clearTimeout(clockTimer);
+    if (finished || !shown()) return;
+    const now = performance.now(), wall = Date.now();
+    // performance.now() may stand still while a laptop sleeps
+    const slept = last !== null && Math.abs((wall - last.wall) - (now - last.now)) > 5000;
+    last = { now, wall };
+    const left = Math.max(0, Math.round((end - now) / 1000));
+    const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), sec = String(left % 60).padStart(2, "0");
+    clock.textContent = `Time left ${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${sec}`;
+    clock.classList.toggle("overdue", left < 60);
+    if (left > 0) clockTimer = setTimeout(tick, 1000);
+    if (left === 0 || slept) checkTime();
+  };
+  const askLater = () => {
+    clearTimeout(askTimer);
+    askTimer = setTimeout(checkTime, askWait);
+    askWait = Math.min(askWait * 2, RETRY_MAX);
+  };
+  // How long there is left, by Canvas. Only when that is nothing are your answers turned in.
+  const checkTime = async () => {
+    clearTimeout(askTimer);
+    if (finished || turning || asking || !shown()) return;
+    asking = true;
+    try {
+      const { time_left: left } = await quizCall(`/api/quiz/time?id=${q.id}&attempt=${n}`);
+      if (finished || turning) return;
+      if (left === null || left > 0) { askWait = RETRY_FIRST; setTime(left && Math.ceil(left)); } else {
+        await turnIn(true);
+        if (!finished && !turning) askLater();
+      }
+    } catch (e) {
+      if (finished) return;
+      if (e.body?.finished) { ended(e.message); return; }
+      if (end !== null && performance.now() >= end) clock.textContent = `Your time seems to be over, but Canvas couldn't be asked: ${e.message}`;
+      askLater();
+    } finally {
+      asking = false;
+    }
+  };
+
+  // ---------- the form ----------
   questions.forEach((question, i) => {
     const controls = questionControls(question);
     const card = el("fieldset", { class: "question" },
@@ -212,26 +401,25 @@ function renderAttempt(q, attempt, box, timeLimit) {
     card.addEventListener("input", () => changed(question.id));
     card.addEventListener("change", () => changed(question.id));
     form.append(card);
+    if (controls) has.set(question.id, mine(question.id));
   });
 
   const bar = el("div", { class: "quiz-bar" }, clock, status, action("Turn in…", () => turnIn(false), "primary"));
-  fill(box, el("h2", {}, `Attempt ${attempt.attempt}`), bar, form,
-    el("div", { class: "toolbar" }, action("Turn in…", () => turnIn(false), "primary"), el("span", { class: "muted" }, "Your answers are saved in Canvas as you go.")));
-
-  const end = realEnd(attempt.end_at, timeLimit);
-  if (end) {
-    const tick = () => {
-      if (!document.contains(box) || finished) return;
-      const left = Math.max(0, Math.round((end - Date.now()) / 1000));
-      const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), sec = String(left % 60).padStart(2, "0");
-      clock.textContent = `Time left ${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${sec}`;
-      clock.classList.toggle("overdue", left < 60);
-      if (left === 0) turnIn(true);
-      else setTimeout(tick, 1000);
-    };
-    tick();
-  }
-  form.querySelector("input, textarea, select")?.focus({ preventScroll: true });
+  const foot = el("div", { class: "toolbar" }, action("Turn in…", () => turnIn(false), "primary"), el("span", { class: "muted" }, "Your answers are saved in Canvas as you go."));
+  const show = (into, left) => {
+    box = into;
+    told = false;
+    fill(box, el("h2", {}, `Attempt ${n}`), bar, trouble, form, foot);
+    setTime(left);
+    form.querySelector("input, textarea, select")?.focus({ preventScroll: true });
+  };
+  for (const [key, f] of quizForms) if (!f.unsaved()) quizForms.delete(key);
+  quizForms.set(`${q.id} ${n}`, {
+    save, unsaved: () => !finished && dirty.size + sending.size > 0,
+    show: (into, left) => { show(into, left); save(); },
+    wake: () => { if (end !== null && Math.abs(Date.now() - askedAt) > 30000) checkTime(); },  // back from another tab, or from sleep
+  });
+  show(box, attempt.time_left);
 }
 
 // ---------- looking back at a finished attempt ----------
@@ -252,7 +440,7 @@ async function renderReview(q, attempt, into) {
   const noTexts = qs.every((x) => !x.html);
   const noAnswers = r.source === "canvas" && !qs.some((x) => answered(x, x.answer));
   if (noAnswers && !noTexts)
-    notes.push("The app keeps your answers only for attempts turned in from it (since 19 Dec), and Canvas doesn't give them back, only whether each was right.");
+    notes.push("The app keeps your answers only for attempts turned in from it, and Canvas doesn't give them back, only whether each was right.");
   if (noTexts) notes.push("Canvas doesn't give the questions of this quiz to apps, only your points for each.");
   else if (qs.some((x) => !x.html)) notes.push("Canvas didn't give the text of some questions.");
   notes.push("Canvas doesn't share the correct answers with apps; Canvas itself shows them if the quiz allows it.");
@@ -278,7 +466,7 @@ function reviewQuestion(question, i, noAnswers) {
   const controls = question.html || question.choices || question.blanks ? questionControls(question) : null;
   if (controls) controls.querySelectorAll("input, select, textarea").forEach((x) => { x.disabled = true; });
   const plain = question.type && !controls && answered(question, question.answer)
-    ? el("p", {}, "Your answer: ", el("strong", {}, String(question.answer))) : null;
+    ? el("p", {}, "Your answer: ", el("strong", {}, question.type === "essay_question" ? content_text(question.answer) : String(question.answer))) : null;
   return el("fieldset", { class: `question reviewed ${cls || ""}` },
     el("legend", {}, `Question ${i + 1}`, pts ? el("span", { class: "muted" }, ` · ${pts}`) : null,
       text ? el("span", { class: `verdict ${cls}` }, text) : null),

@@ -209,7 +209,7 @@ function renderGroupsTab(m, course) {
   const mine = m.groups.filter((g) => g.mine);
   const others = m.groups.filter((g) => !g.mine);
   return el("div", {},
-    el("p", { class: "muted" }, "Joining and leaving groups is the only thing the app changes in Canvas. It asks you first."),
+    el("p", { class: "muted" }, "Joining or leaving a group changes it in Canvas itself. The app asks you first."),
     mine.length ? section("Your groups", rows(mine.map((g) => groupCard(g, course.id)))) : null,
     others.length ? section(mine.length ? "Other groups" : "Groups", rows(others.map((g) => groupCard(g, course.id)))) : null);
 }

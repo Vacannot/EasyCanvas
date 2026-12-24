@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "EasyCanvas probe",
+  "description": "Only for test/e2e/probe.mjs: asks the browser the questions the extension's design rests on.",
+  "version": "1.0",
+  "permissions": ["storage", "unlimitedStorage", "cookies", "downloads", "notifications", "scripting"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "action": {"default_title": "EasyCanvas probe"},
+  "background": {"scripts": ["background.js"], "service_worker": "background.js"},
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; frame-src 'self' blob:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* blob:; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  },
+  "browser_specific_settings": {"gecko": {"id": "probe@easycanvas.example", "strict_min_version": "128.0"}}
+}

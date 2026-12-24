@@ -131,7 +131,15 @@ function setupChrome() {
 }
 
 // ---------- data and sync ----------
-async function load() {
+// Something half-written that a redraw would throw away: a hand-in, a quiz, a form in Settings, any box you're typing in
+function editing() {
+  const at = document.activeElement;
+  return location.hash.startsWith("#/settings") || Boolean(main().querySelector(".quiz-form, .handin textarea"))
+    || (main().contains(at) && at.matches("input, textarea, select"));
+}
+
+// background: the data changed by itself (a sync), so what you're in the middle of stays as it is
+async function load(background = false) {
   state.status = await api("/api/status");
   if (setupNeeded()) { route(); return; }
   const since = new Date(Date.now() - 14 * 86400000).toISOString();
@@ -146,7 +154,10 @@ async function load() {
   state.updated = u.files;
   state.hidden = h;
   state.material = {}; // fetched again per course when shown
-  route();
+  if (background && editing()) {
+    renderCourses(location.hash.startsWith("#/settings") ? "settings" : state.scope);
+    renderTaskList();
+  } else route();
 }
 
 function showSync(s) {
@@ -178,8 +189,8 @@ async function pollSync() {
     showSync(sync);
     if (setupNeeded() && !wasNeeded) route(); // the token stopped working
     // first sync: show each course as soon as it has arrived, instead of an empty page for minutes
-    else if (sync.running && !sync.finished_at && before && sync.done > (before.done || 0)) await load();
-    if (state.wasSyncing && !sync.running) await load();
+    else if (sync.running && !sync.finished_at && before && sync.done > (before.done || 0)) await load(true);
+    if (state.wasSyncing && !sync.running) await load(true);
     state.wasSyncing = sync.running;
     setTimeout(pollSync, sync.running ? 1000 : 10000);
   } catch (e) {

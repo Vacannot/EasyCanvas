@@ -93,6 +93,9 @@ function renderSettings() {
       el("div", { class: "shortcuts" }, SHORTCUTS.flatMap(([keys, what]) =>
         [el("span", {}, keys.split(/\s+/).map((k) => el("kbd", {}, k))), el("span", {}, what)]))),
     downloadsSection(),
+    section("Export for the extension",
+      el("p", {}, "EasyCanvas is becoming a browser extension. This saves one file with your course names, hidden tasks, required / optional choices, quiz answers and downloaded files, to pick in the extension's Settings. It has no token or keys in it."),
+      el("p", {}, el("a", { href: "/api/export", download: "easycanvas-export.zip" }, "Save the export file"))),
     section("Stop the app",
       el("p", {}, "EasyCanvas keeps running after you close this window (for example when it starts at log-in). This stops it until you open it again."),
       el("p", {}, action("Quit EasyCanvas", async () => {

@@ -6,16 +6,33 @@ to date** at the end of every session: what you did, what's next, and any decisi
 
 ## The project
 
-Three folders, side by side (they import each other by relative path, so don't move them):
+Four folders, side by side (the Python ones import each other by relative path, so don't move them):
 
 | Folder | What | State |
 |---|---|---|
-| `canvas-app/` | **The new product**: a fast local study app (Python backend + browser page) | being built |
+| `canvas-extension/` | **The product from now on** (decided by the user 2026-12-23): the study app as a browser extension, Firefox first, also Chrome/Edge. No Python, no token | being built |
+| `canvas-app/` | The study app as a Python backend + browser page. Works; the reference the extension is ported from | in use, only fixes |
 | `canvas-downloader/` | Downloads a whole Canvas course to disk. Its `canvas_api.py` (`Canvas` client) is shared by the other two | done, stable |
 | `canvas-mcp/` | Read-only MCP server that lets the Claude desktop app read Canvas. Has the file readers (PDF, Word, PowerPoint, Excel, MATLAB, zip) and the page-to-Markdown conversion (`html_to_markdown`) we want to reuse | done, stable |
 
 Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md` for the Claude server,
 `canvas-app/LINUX.md` for the study app on Linux).
+
+## How canvas-extension works
+
+Read [canvas-extension/DESIGN.md](canvas-extension/DESIGN.md) before changing it. In short:
+
+- `extension/` is what the browser loads: plain JavaScript, no packages, no build step, one manifest for all browsers.
+  `js/` is the page (from `canvas-app/web/js`), `backend/` holds ES modules ported from the Python files of the same name.
+- The page calls `api("/api/...")` as before, but it reaches `backend/app.js` in the same tab, not a server. With several tabs,
+  one runs the backend and the others ask it (`bridge.js`).
+- It uses the browser's Canvas login (session cookie). Changes need the `_csrf_token` cookie's value in a header. The login
+  belongs to whoever is signed in to Canvas, so **every change first checks that it's the person the app is for**.
+- Data is in IndexedDB, all rows in memory while a tab is open; downloads are Blobs. `StoreError` means the browser can't save.
+- Tests: `node --test test/` in `canvas-extension` (many compare with the Python originals), and `node test/e2e/app.mjs`, which
+  goes through the whole app in real Firefox and Chrome against a fake Canvas. Run both after every change.
+  It uses the user's installed browsers with throwaway profiles. Starting Firefox also installs an update it has waiting
+  (this happened on 2026-12-23), so `test/browsers.js` refuses then: don't override it.
 
 ## How canvas-app works
 
@@ -59,7 +76,10 @@ Each folder has its own README; user guides sit next to it (`canvas-mcp/SETUP.md
 - **AI is optional.** Relevance is decided by rules first, with AI ranking as an extra. The AI could be an
   OpenAI-compatible API (OpenRouter, OpenAI, Ollama, LM Studio), Anthropic's API, or a command-line tool
   (Claude Code, Codex, `agy`).
-- **Users:** the user and a few classmates at Chalmers, each with their own token. Default
+- **A browser extension, Firefox first** (decided 2026-12-23; "we are moving over to this completely", 2026-12-24): the user doesn't want the app to be a Chrome window without tabs.
+  Keep as much of canvas-app's functionality as possible. The rules above hold there too, with the Canvas login in place of
+  the token. Don't add new features to canvas-app; fix serious bugs in both.
+- **Users:** the user and a few classmates at Chalmers, each with their own token (canvas-app) or Canvas login (extension). Default
   `CANVAS_BASE_URL` is https://canvas.chalmers.se.
 
 ## Conventions
@@ -127,7 +147,7 @@ Learned from the first live sync (26 courses, 2026-12-18). Keep the fake Canvas 
 
 ## Status
 
-_Last updated: 2026-12-21_
+_Last updated: 2026-12-23_
 
 **Done**
 - GOAL.md written with the user. PLAN.md (tiers 1–5) written.
@@ -394,6 +414,19 @@ _Last updated: 2026-12-21_
   papers "Tentamen 2020-06-03"). Proposed: exam "courses" (reliable), a rules scan of syllabus/announcements for future
   dates near exam words shown as "possible exam date" with its source, the AI as an optional check, and adding an
   exam date by hand. Chalmers' own exam schedule (outside Canvas) not looked into yet.
+- **The browser extension (2026-12-23, branch `browser-extension`, pushed 2026-12-24):** the whole study app ported to
+  `canvas-extension/`. Tried from start to finish in real Firefox and Chrome against a fake Canvas, **never on the real Canvas**.
+  A review found 30 problems plus two more (two critical: changes sent as whoever is signed in, and an old quiz tab turning in a
+  newer attempt). All fixed 2026-12-24, with browser tests for the serious ones. The quiz fixes are in canvas-app too: requests
+  name the attempt, the time left is Canvas's (`GET /api/quiz/time`), unsaved answers are retried and never left out unasked, and
+  essays are sent as HTML (Canvas reads them as HTML, so "a<b" lost text before).
+  - Known gaps: in Chrome/Edge a link in a PDF can only be asked about ("Leave site?"), not blocked. An export doesn't say whose it
+    is. `test_app.py` now and then fails with WinError 10053 (the server refuses a POST before reading its body).
+  - Lost compared with canvas-app: command-line AI tools, the Recycle Bin (deletes are for good), the app's own updater.
+  - canvas-app got `export.py` (Settings → Export for the extension: a zip without token or keys; `GET /api/export`), which the
+    extension imports. Also fixed in both: a sync that ended while you were writing a hand-in threw the text away.
+  - Unknown: whether the real Canvas accepts changes with an extension's `Origin` header. **Ask the user before trying any
+    change on their account.** DESIGN.md has the fallback.
 - Git repository: branch `main`, published 2026-12-19 to the **public** repo
   https://github.com/Vacannot/EasyCanvas (`origin`, HTTPS). Everything committed is public: never commit tokens,
   keys or anything from `data/`.
@@ -419,6 +452,7 @@ _Last updated: 2026-12-21_
   zero the page turns in the saved answers. Correct answers / weights are never sent to the page.
 
 **Next**
+0. The extension: the user tries it on real Canvas (PLAN.md, "The browser extension").
 PLAN.md's **"Waiting on you"** list holds the checks only the user can do (put on hold by the user on
 2026-12-18). Keep it current: add to it, tick things off, and remind the user at the end of a session.
 1. (On hold) The user fills in `data/relevance_labels.json` (`python eval_relevance.py --draft` made it) so the rules

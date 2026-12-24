@@ -12,6 +12,7 @@ import threading
 import unittest
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -155,7 +156,7 @@ def canvas_data():
              "points_possible": 10},
         ],
         "courses/1/quizzes/41/submissions": {"quiz_submissions": [
-            {"attempt": 2, "score": 4, "kept_score": 4, "finished_at": "2026-11-02T10:00:00Z", "workflow_state": "complete"}]},
+            {"attempt": 2, "user_id": 5, "score": 4, "kept_score": 4, "finished_at": "2026-11-02T10:00:00Z", "workflow_state": "complete"}]},
         "courses/1/discussion_topics?discussions": [
             {"id": 61, "title": "Questions about vectors", "message": "<p>Ask here</p>", "author": {"display_name": "Teacher"},
              "discussion_subentry_count": 2, "last_reply_at": "2026-11-03T09:00:00Z", "unread_count": 1},
@@ -2162,7 +2163,7 @@ class FakeQuizCanvas(FakeCanvas):
         if not open_:
             raise CanvasError(400, "x", "already complete")
         body = data or json_body
-        if body.get("validation_token") != self.TOKEN or body.get("attempt") != 3:
+        if body.get("validation_token") != open_[0]["validation_token"] or body.get("attempt") != open_[0]["attempt"]:
             raise CanvasError(403, "x", "invalid token")
         if path == "quiz_submissions/900/questions":
             for q in json_body["quiz_questions"]:
@@ -2628,6 +2629,40 @@ class PageTests(unittest.TestCase):
                     if (hi + 0.05) / (lo + 0.05) < 4.5:
                         bad.append(f"{name} {look}: {a} on {b} {(hi + 0.05) / (lo + 0.05):.2f}")
         self.assertEqual(bad, [])
+
+
+class ExportTests(ServerBase):
+    def test_export_for_the_extension(self):
+        import io
+        files = self.app.files
+        data = files.data_dir / "files" / "1"
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "701-Lecture 1.pdf").write_bytes(b"%PDF new")
+        (data / "701-Lecture 1 (old 2026-12-01).pdf").write_bytes(b"%PDF old")
+        self.app.cache.save_download({"file_id": 701, "course_id": 1, "name": "Lecture 1.pdf", "path": "files/1/701-Lecture 1.pdf",
+                                      "size": 8, "updated_at": None, "modified_at": None, "fetched_at": 5.0,
+                                      "old_copies": json.dumps(["files/1/701-Lecture 1 (old 2026-12-01).pdf"])})
+        self.app.cache.set_nickname(1, "Åsas kurs")
+        self.app.cache.set_hidden("task", 12, True)
+        self.app.cache.set_obligation(11, "bonus")
+        self.app.cache.save_quiz_review(5, 1, {"questions": [], "source": "app"}, 6.0)
+        self.addCleanup(self.app.cache.set_nickname, 1, None)
+        self.addCleanup(self.app.cache.set_hidden, "task", 12, False)
+        self.addCleanup(self.app.cache.set_obligation, 11, None)
+        self.addCleanup(self.app.cache.delete_download, 701)
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"http://127.0.0.1:{self.app.port}/api/export") as r:
+            self.assertEqual(r.headers["Content-Type"], "application/zip")
+            z = zipfile.ZipFile(io.BytesIO(r.read()))
+        out = json.loads(z.read("export.json"))
+        self.assertEqual(out["nicknames"], [{"course_id": 1, "name": "Åsas kurs"}])
+        self.assertIn({"kind": "task", "id": 12}, out["hidden"])
+        self.assertIn({"task_id": 11, "label": "bonus"}, out["obligations"])
+        self.assertEqual(out["quiz_reviews"][0]["review"]["source"], "app")
+        d = [d for d in out["downloads"] if d["file_id"] == 701][0]
+        self.assertEqual(z.read(d["entry"]), b"%PDF new")
+        self.assertEqual(d["old_copies"][0]["name"], "Lecture 1 (old 2026-12-01).pdf")
+        self.assertEqual(z.read(d["old_copies"][0]["entry"]), b"%PDF old")
 
 
 class DeleteDownloadsTests(ServerBase):
@@ -3118,18 +3153,18 @@ class QuizTests(unittest.TestCase):
         self.assertEqual(self.quizzes.start(41)["attempt"], 3, "resuming needs no confirmation")
         self.assertEqual(sum(1 for w in self.fake.writes if w[1].endswith("/submissions")), 1)
         # answers in Canvas's shapes
-        self.quizzes.answer(41, [{"id": 1, "answer": 11}, {"id": 2, "answer": [21]}, {"id": 3, "answer": {"color1": "red"}},
+        self.quizzes.answer(41, 3, [{"id": 1, "answer": 11}, {"id": 2, "answer": [21]}, {"id": 3, "answer": {"color1": "red"}},
                                  {"id": 4, "answer": {"sky": 41}}, {"id": 5, "answer": [{"answer_id": 51, "match_id": 501}]},
                                  {"id": 6, "answer": "3.14"}, {"id": 7, "answer": "Because"}])
         self.assertEqual(self.fake.saved[5], [{"answer_id": 51, "match_id": 501}])
         self.assertEqual(self.quizzes.attempt(41)["questions"][0]["answer"], 11, "saved answers come back")
         for bad in ({"x": {"y": 1}}, [{"answer_id": "1"}], "x" * 20000, True):
             with self.assertRaises(QuizError):
-                self.quizzes.answer(41, [{"id": 1, "answer": bad}])
+                self.quizzes.answer(41, 3, [{"id": 1, "answer": bad}])
         # turning in
         with self.assertRaises(QuizError):
-            self.quizzes.turn_in(41)
-        r = self.quizzes.turn_in(41, confirm=True)
+            self.quizzes.turn_in(41, 3)
+        r = self.quizzes.turn_in(41, 3, confirm=True)
         self.assertEqual((r["score"], r["points"]), (3, 5))
         self.assertEqual(self.cache.quiz(41)["results"].count('"attempt": 3'), 1, "results updated in the app")
         # your answers were kept at turn-in, and Canvas's right/wrong added
@@ -3142,7 +3177,7 @@ class QuizTests(unittest.TestCase):
         self.assertNotIn(FakeQuizCanvas.TOKEN, json.dumps(review))
         self.assertEqual(self.app.api_quiz_review({"id": ["41"], "attempt": ["3"]})[0], 200)
         with self.assertRaises(QuizError):
-            self.quizzes.answer(41, [{"id": 1, "answer": 12}])  # finished: nothing open
+            self.quizzes.answer(41, 3, [{"id": 1, "answer": 12}])  # finished: nothing open
 
     def test_quizzes_taken_in_canvas(self):
         from quizzes import QuizError, why_not_here
@@ -3192,9 +3227,107 @@ class QuizTests(unittest.TestCase):
         status, body = self.app.api_quiz_start({}, {"quiz_id": 41, "confirm": True})
         self.assertEqual(status, 200)
         self.assertNotIn(FakeQuizCanvas.TOKEN, json.dumps(body))
-        status, body = self.app.api_quiz_turn_in({}, {"quiz_id": 41, "confirm": "yes"})
+        status, body = self.app.api_quiz_turn_in({}, {"quiz_id": 41, "attempt": 3, "confirm": "yes"})
         self.assertEqual(status, 409, "confirm must be true itself")
         self.assertEqual(self.app.api_quiz_answer({}, {"answers": []})[0], 400)
+
+    def test_one_attempt(self):
+        """Answers and turning in are for the attempt the page shows: a newer one isn't touched."""
+        from quizzes import FINISHED, QuizError
+        self.quizzes.start(41, confirm=True)
+        # attempt 3 ended in Canvas, and 4 is open; Canvas has one row per quiz, with the latest attempt
+        self.fake._subs()[-1].update(attempt=4, validation_token="NEW")
+        calls = (lambda: self.quizzes.answer(41, 3, [{"id": 1, "answer": 11}]),
+                 lambda: self.quizzes.turn_in(41, 3, confirm=True), lambda: self.quizzes.time_left(41, 3))
+        for known in (None, 3, 4):  # what the app still holds: nothing, the old attempt's key, the new one's
+            for call in calls:
+                self.quizzes.forget(41)
+                if known == 3:
+                    self.quizzes._attempts[41] = {"id": 900, "attempt": 3, "token": self.fake.TOKEN, "course_id": 1}
+                elif known == 4:
+                    self.quizzes.start(41)
+                with self.assertRaises(QuizError) as e:
+                    call()
+                self.assertEqual((str(e.exception), e.exception.mark), (FINISHED, "finished"))
+        self.assertTrue(all(w[2]["attempt"] == 3 for w in self.fake.writes[1:]), "nothing was sent for attempt 4")
+        self.assertEqual((self.fake.saved, self.fake._subs()[-1]["workflow_state"]), ({}, "untaken"))
+        for body in ({"quiz_id": 41, "confirm": True}, {"quiz_id": 41, "attempt": "3", "confirm": True},
+                     {"quiz_id": 41, "attempt": True, "confirm": True}):
+            self.assertEqual(self.app.api_quiz_turn_in({}, body)[0], 400)
+            self.assertEqual(self.app.api_quiz_answer({}, dict(body, answers=[{"id": 1, "answer": 1}]))[0], 400)
+        status, body = self.app.api_quiz_time({"id": ["41"], "attempt": ["3"]})
+        self.assertEqual((status, body), (409, {"error": FINISHED, "finished": True}))
+        self.assertEqual(self.app.api_quiz_time({"id": ["41"], "attempt": ["4"]})[1]["time_left"], 1800)
+
+    def test_what_canvas_refuses(self):
+        """A finished attempt, an answer Canvas doesn't take and trouble are told apart, and never as a failed fetch."""
+        from quizzes import QuizError
+        self.quizzes.start(41, confirm=True)
+        send, url = self.fake.send, "https://canvas.example/api/v1/courses/1/quizzes/41/submissions/900/complete"
+
+        def told(status, call, after=False):
+            def fail(*args, **kwargs):
+                if after:
+                    send(*args, **kwargs)
+                raise CanvasError(status, url)
+            self.fake.send = fail
+            try:
+                with self.assertRaises(QuizError) as e:
+                    call()
+                return str(e.exception), e.exception.mark
+            finally:
+                self.fake.send = send
+
+        def answer():
+            return self.quizzes.answer(41, 3, [{"id": 1, "answer": 11}])
+
+        def turn_in():
+            return self.quizzes.turn_in(41, 3, confirm=True)
+        self.assertEqual(told(400, answer), ("Couldn't save your answer: Canvas answered with an error (400).", "refused"))
+        self.assertEqual(told(400, turn_in)[0], "Couldn't turn in the quiz: Canvas answered with an error (400).")
+        self.assertEqual(told("network error", answer),
+                         ("Couldn't save your answer: Canvas didn't answer. Check your internet connection.", None))
+        text, mark = told("network error", turn_in)
+        self.assertIn("not known whether the quiz was turned in", text)
+        self.assertEqual(mark, "unsure")
+        with self.assertRaises(QuizError) as e:
+            self.quizzes.answer(41, 3, [{"id": 1, "answer": True}])
+        self.assertEqual(e.exception.mark, "refused")
+        answer()  # and later it works
+
+        # turned in, but the answer got lost: Canvas is asked, and it counts as turned in, with your answers kept
+        def lost(*args, **kwargs):
+            send(*args, **kwargs)
+            raise CanvasError("network error", url)
+        self.fake.send = lost
+        r = turn_in()
+        self.fake.send = send
+        self.assertEqual((r["attempt"], r["score"]), (3, 3))
+        self.assertEqual(self.quizzes.review(41, 3)["questions"][0]["answer"], 11)
+        with self.assertRaises(QuizError) as e:
+            turn_in()
+        self.assertEqual(e.exception.mark, "finished")
+
+    def test_a_start_whose_answer_got_lost(self):
+        send = self.fake.send
+
+        def lost(*args, **kwargs):
+            send(*args, **kwargs)
+            raise CanvasError("network error", "x")
+        self.fake.send = lost
+        self.assertEqual(self.quizzes.start(41, confirm=True)["attempt"], 3, "picked up")
+        self.assertEqual(len(self.fake.writes), 1)
+
+    def test_the_page(self):
+        """What the page must do: name the attempt, count Canvas's time and not this computer's clock."""
+        js = (Path(__file__).parent / "web" / "js" / "quiz.js").read_text(encoding="utf-8")
+        for path in ("answer", "turn-in"):
+            self.assertIn(f'"/api/quiz/{path}", {{ quiz_id: q.id, attempt: n,', js)
+        self.assertIn("performance.now() + left * 1000", js)
+        self.assertIn("answer: forCanvas(byId(a.id), a.answer)", js)  # essays go to Canvas as HTML
+        texts = js + (Path(__file__).parent / "web" / "js" / "course.js").read_text(encoding="utf-8")
+        self.assertNotIn("since 19 Dec", texts)
+        self.assertNotIn("only thing the app changes", texts)
 
 
 class FakeSignIn:
