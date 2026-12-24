@@ -63,6 +63,25 @@ Things only you can do. The app works without them, but these steps aren't finis
   attempt…", answer a few questions, reload the page to check your answers are kept, then "Turn in…".
   Check the attempt and score in Canvas. Tell me which question kinds looked wrong.
 
+## The browser extension (from 2026-12-23)
+
+The user chose to turn the study app into a browser extension, Firefox first. `canvas-extension/` has everything in tiers 1–4
+below except command-line AI tools, the Recycle Bin and the app's own updater. How it works: `canvas-extension/DESIGN.md`.
+
+- [x] Port the backend to JavaScript, and compare it with the Python app on made-up and real data
+- [x] Connect the page; one backend for several tabs; import from the Python app
+- [x] Go through the whole app in real Firefox and Chrome against a fake Canvas
+- [x] Independent review, and everything it confirmed fixed (2026-12-24)
+- [ ] **You: try it on your real Canvas** (`canvas-extension/README.md`, "Try it"). First only reading: connect, sync, open tasks,
+  files and pages, and compare with the Python app.
+- [ ] **You: one harmless change on real Canvas**, best a practice quiz with unlimited attempts (if it has an
+  essay question, write `a<b` and two lines, and check in Canvas that both are there). Canvas's code suggests that it
+  accepts changes from an extension, but nobody has tried it. If it's refused, DESIGN.md has the fallback.
+- [ ] Decide how classmates get it: Firefox needs Mozilla to sign an add-on before it can stay installed (an unlisted one is
+  enough); Chrome and Edge have their own stores. A listing needs a privacy text. Chalmers hasn't been asked what it thinks.
+- [x] Say in the README that the extension is the way to use EasyCanvas (2026-12-24)
+- [ ] When classmates can install the extension: stop offering the Windows installer
+
 ## Where we were (2026-12-18, before tier 1)
 
 - Sync to a local SQLite cache: courses, tasks (status, grade, raw assignment JSON including
@@ -461,6 +480,7 @@ Claude Code; turning AI off changes nothing else; and the tests use fake provide
 | 5 | Which AI provider do you want working first? | 4.1 | **Decided 2026-12-18: an OpenRouter free model** (done) |
 | 6 | Should Upcoming include exams and other calendar events? GOAL.md leaves out the calendar *view*, but exam dates matter. | after tier 1 | Ask |
 | 7 | Phone app: (1) installable web app served by your PC over Tailscale with pairing, (2) stand-alone store app (Capacitor, sync rewritten in JS), or (3) shared server (ruled out: tokens on a server)? | later: **on hold by the user, 2026-12-19** | (1), then (2) if classmates without a PC want it |
+| 9 | How should people run the app, if not as a Chrome window without tabs? | **Decided 2026-12-23: a browser extension**, Firefox first (`canvas-extension/`) | — |
 | 8 | Let the AI read file contents (GitHub issue #1)? Only downloaded files; PDF text needs a package; breaks the "files are never sent" promise without a new opt-in | **Decided 2026-12-19: yes**, downloaded files only, with its own opt-in per course; PDF text with a built-in reader (no package) | — |
 
 ## How we'll know the goal is met

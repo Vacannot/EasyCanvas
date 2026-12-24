@@ -240,13 +240,18 @@ class App:
         try:
             return HTTPStatus.OK, run()
         except QuizError as e:
-            return HTTPStatus.CONFLICT, {"error": str(e)}
+            return HTTPStatus.CONFLICT, dict({"error": str(e)}, **({e.mark: True} if e.mark else {}))
+        except settings.SignInError:
+            return HTTPStatus.CONFLICT, {"error": "Canvas no longer accepts your token. Press Sync to put in a new one."}
 
     def api_quiz_status(self, query, body=None):
         return self._quiz_call(lambda: self.quizzes.status(_int(query, "id") or -1))
 
     def api_quiz_attempt(self, query, body=None):
         return self._quiz_call(lambda: self.quizzes.attempt(_int(query, "id") or -1))
+
+    def api_quiz_time(self, query, body=None):
+        return self._quiz_call(lambda: self.quizzes.time_left(_int(query, "id") or -1, _int(query, "attempt") or -1))
 
     def api_quiz_review(self, query, body=None):
         return self._quiz_call(lambda: self.quizzes.review(_int(query, "id") or -1, _int(query, "attempt") or -1))
@@ -257,17 +262,19 @@ class App:
             return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id"}
         return self._quiz_call(lambda: self.quizzes.start(body["quiz_id"], confirm=body.get("confirm") is True))
 
+    # attempt: the one the page shows. Another one may be open by now, and must not get its answers or be turned in.
     def api_quiz_answer(self, query, body=None):
         body = body or {}
-        if not isinstance(body.get("quiz_id"), int):
-            return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id"}
-        return self._quiz_call(lambda: self.quizzes.answer(body["quiz_id"], body.get("answers")))
+        if type(body.get("quiz_id")) is not int or type(body.get("attempt")) is not int:
+            return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id and attempt"}
+        return self._quiz_call(lambda: self.quizzes.answer(body["quiz_id"], body["attempt"], body.get("answers")))
 
     def api_quiz_turn_in(self, query, body=None):
         body = body or {}
-        if not isinstance(body.get("quiz_id"), int):
-            return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id"}
-        return self._quiz_call(lambda: self.quizzes.turn_in(body["quiz_id"], confirm=body.get("confirm") is True))
+        if type(body.get("quiz_id")) is not int or type(body.get("attempt")) is not int:
+            return HTTPStatus.BAD_REQUEST, {"error": "need quiz_id and attempt"}
+        return self._quiz_call(lambda: self.quizzes.turn_in(body["quiz_id"], body["attempt"],
+                                                            confirm=body.get("confirm") is True))
 
     # ---------- updating from GitHub (updates.py) ----------
     def api_update(self, query, body=None):
@@ -672,7 +679,8 @@ class App:
            "/api/discussion": api_discussion, "/api/groups": api_groups, "/api/people": api_people,
            "/api/file/render": api_file_render, "/api/file/zip": api_file_zip, "/api/ai": api_ai,
            "/api/ai/models": api_ai_models, "/api/quiz/status": api_quiz_status,
-           "/api/quiz/attempt": api_quiz_attempt, "/api/quiz/review": api_quiz_review, "/api/update": api_update}
+           "/api/quiz/attempt": api_quiz_attempt, "/api/quiz/time": api_quiz_time,
+           "/api/quiz/review": api_quiz_review, "/api/update": api_update}
     POST = {"/api/sync": api_sync, "/api/download": api_download, "/api/reveal": api_reveal, "/api/download/delete": api_delete_downloads, "/api/hide": api_hide, "/api/rename": api_rename, "/api/obligation": api_obligation,
             "/api/setup": api_setup, "/api/forget": api_forget, "/api/group": api_group,
             "/api/people/fetch": api_fetch_people, "/api/ai": api_ai_save, "/api/ai/test": api_ai_test,

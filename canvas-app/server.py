@@ -8,10 +8,13 @@ import json
 import logging
 import mimetypes
 import re
+import shutil
+import tempfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
+import export
 import office
 import settings
 from files import FileError, view_kind
@@ -88,7 +91,9 @@ def make_handler(app):
             if path.startswith(("/api/", "/files/")):
                 if not self._guard():
                     return
-                if path.startswith("/api/"):
+                if path == "/api/export":  # a zip, not JSON
+                    self._export()
+                elif path.startswith("/api/"):
                     self._api(app.GET)
                 else:
                     self._file(path)
@@ -132,6 +137,24 @@ def make_handler(app):
                     self._send(HTTPStatus.BAD_REQUEST, {"error": "the request body must be JSON"})
                     return
             self._api(app.POST, body)
+
+        def _export(self):
+            """Your own things for the browser extension (export.py), as a download."""
+            if not app.files:
+                self._send(HTTPStatus.NOT_FOUND, b"Not found", "text/plain; charset=utf-8")
+                return
+            with tempfile.TemporaryFile() as f:
+                export.write(app.cache, app.files, f)
+                size = f.tell()
+                f.seek(0)
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Content-Disposition", 'attachment; filename="easycanvas-export.zip"')
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                shutil.copyfileobj(f, self.wfile)
 
         def _file(self, path):
             m = _FILE_ROUTE.match(path)

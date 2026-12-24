@@ -40,8 +40,8 @@ Everything a student actually uses in Canvas; leave out what students never touc
   groups and people.
 - **Left out:** inbox, calendar view, teacher and admin tools, analytics, ePortfolios, collaborations,
   account settings, and anything students create for themselves in Canvas (personal to-dos, notes).
-- **Read-only, with one exception:** joining and leaving groups (a single "Join" / "Leave" button), since
-  that's how students sign up for groups. Handing in work may come later.
+- **Read-only, with three exceptions:** joining and leaving groups, taking quizzes, and handing in assignments. The app
+  asks before each.
 
 ## AI
 
@@ -51,16 +51,17 @@ Optional. Every student brings the AI they already have, so the app talks to sev
   servers such as Ollama and LM Studio.
 - **Anthropic's own API** (Claude).
 - **AI subscriptions people already pay for**, through their command-line tools: Claude Code, Codex,
-  Antigravity (`agy`).
+  Antigravity (`agy`). Only in the Python app: a browser extension can't start programs.
 
 The work is light: ranking a short list of file names and descriptions against one task, so a small or
 free model is enough. Without AI, the rule-based suggestions still work.
 
 ## Shape
 
-- A **localhost web app**: a Python backend serving a UI in the browser. It may be wrapped as a desktop
-  app later.
-- For me and a few classmates at Chalmers. Each person uses their own Canvas token (and their own AI key),
-  which stays on their own computer.
+- A **browser extension** (decided 2026-12-23), for Firefox first, and Chrome and Edge. It opens in a normal tab, and uses the
+  Canvas login the browser already has: nothing to install besides the extension, and no token.
+- Before that, a **localhost web app** with a Python backend (`canvas-app`). It keeps working, and the extension is built from it.
+- For me and a few classmates at Chalmers. Each person uses their own Canvas login (and their own AI key), and everything
+  stays on their own computer.
 - Built on the code that's already here: the downloader's Canvas client (`canvas-downloader`) and the
   file readers and page-to-Markdown conversion in the Claude server (`canvas-mcp`). Both tools stay.

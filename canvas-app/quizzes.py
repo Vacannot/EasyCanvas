@@ -9,6 +9,8 @@ the user on 2026-12-19). test_app.py checks that `send(` appears only in these t
   reason and taken in Canvas instead: one question at a time (Canvas: "Cannot receive one question at a time
   questions in the API"), lockdown browser, access codes, IP filters, file-upload questions.
 - Starting an attempt and turning it in each need confirm=True from the page, which asks you first.
+- Answers and turning in are for one attempt, by its number. The page may show one that has ended meanwhile (another
+  tab, Canvas itself) while a newer one is open, which must not be touched.
 """
 import json
 import logging
@@ -17,7 +19,6 @@ import threading
 import time
 
 import content
-import sync
 from settings import CanvasError
 
 log = logging.getLogger("canvas-app.quizzes")
@@ -30,8 +31,31 @@ MAX_TEXT = 16 * 1024  # Canvas's limit for a text answer
 _BLANK = re.compile(r"\[([^\[\]\s]{1,60})\]")
 
 
+FINISHED = "This attempt is already finished in Canvas: it was turned in, or its time ran out."
+
+
 class QuizError(Exception):
-    """Something the user should be told, in plain words."""
+    """Something the user should be told, in plain words. mark, for the page: "finished" (the attempt is over),
+    "refused" (Canvas doesn't take this answer) or "unsure" (nobody knows whether the change went through)."""
+    def __init__(self, message, mark=None):
+        super().__init__(message)
+        self.mark = mark
+
+
+def _why(e):
+    """What went wrong with a quiz, after "Couldn't ...:". (sync.plain_error is about fetching courses.)"""
+    if e.status == 429 or (isinstance(e.status, int) and e.status >= 500):
+        return f"Canvas had a problem (error {e.status}). Try again in a while."
+    if isinstance(e.status, int):
+        return f"Canvas answered with an error ({e.status})."
+    if e.status == "network error":
+        return "Canvas didn't answer. Check your internet connection."
+    return "Canvas didn't give a clear answer."
+
+
+def _unanswered(e):
+    """No answer, or one that doesn't tell whether Canvas did it."""
+    return not isinstance(e.status, int) or e.status >= 500
 
 
 def why_not_here(quiz):
@@ -80,7 +104,7 @@ class Quizzes:
             return QuizError(f"Canvas didn't let you {what} (error 403). Take the quiz in Canvas instead.")
         if e.status == 401 and "one question at a time" in str(e).lower():
             return QuizError("This quiz shows one question at a time, which Canvas only allows on its own site.")
-        return QuizError(f"Couldn't {what}: {sync.plain_error(e)}")
+        return QuizError(f"Couldn't {what}: {_why(e)}")
 
     def _in_progress(self, api, row):
         """Your unfinished attempt in Canvas, if there is one (also after the app was restarted)."""
@@ -122,7 +146,7 @@ class Quizzes:
         """Starts an attempt, or picks up the one already open. Returns the attempt (see attempt())."""
         row = self._quiz(quiz_id)
         api = self.make_api()
-        sub = None
+        sub, sending = None, False
         try:
             quiz = api.get(f"courses/{row['course_id']}/quizzes/{quiz_id}")
             reason = why_not_here(quiz)
@@ -132,11 +156,14 @@ class Quizzes:
             if not sub:
                 if not confirm:
                     raise QuizError("Starting an attempt needs your confirmation.")
+                sending = True
                 sub = _first(api.send("POST", f"courses/{row['course_id']}/quizzes/{quiz_id}/submissions", {}))
                 if not sub:
                     raise QuizError("Canvas didn't start the attempt. Try again, or take the quiz in Canvas.")
         except CanvasError as e:
-            if e.status == 409:  # an attempt opened meanwhile (in Canvas, another window): pick it up
+            # an attempt opened meanwhile (in Canvas, another window), or this one did and only the answer got lost:
+            # pick it up
+            if sending and (e.status == 409 or _unanswered(e)):
                 try:
                     sub = self._in_progress(api, row)
                 except CanvasError:
@@ -146,19 +173,60 @@ class Quizzes:
         self._remember(row, sub)
         return self.attempt(quiz_id)
 
-    def _state(self, quiz_id):
+    def _state(self, quiz_id, attempt=None):
+        """The open attempt. With a number: that attempt, or an error if it's over."""
         with self._lock:
             state = self._attempts.get(quiz_id)
-        if state:
+        if state and attempt in (None, state["attempt"]):
             return state
         row = self._quiz(quiz_id)
         try:
             sub = self._in_progress(self.make_api(), row)
         except CanvasError as e:
             raise self._canvas_error(e, "find your attempt") from None
+        if attempt is not None and (not sub or sub["attempt"] != attempt):
+            raise QuizError(FINISHED, "finished")
         if not sub:
             raise QuizError("No attempt is open for this quiz. Start one first.")
         return self._remember(row, sub)
+
+    def _still_open(self, quiz_id, attempt):
+        """Is this attempt still open? Asks Canvas, which also gives a new key for it."""
+        self.forget(quiz_id)
+        try:
+            self._state(quiz_id, attempt)
+            return True
+        except QuizError as e:
+            if e.mark == "finished":
+                return False
+            raise
+
+    def _refused(self, e, quiz_id, attempt, what):
+        """The error to tell when Canvas refused (4xx) an answer or a turn-in: the attempt is over, or it's something
+        else."""
+        error = self._canvas_error(e, what)
+        if _unanswered(e) or e.status == 429:
+            return error
+        try:
+            if not self._still_open(quiz_id, attempt):
+                return QuizError(FINISHED, "finished")
+            error.mark = "refused"
+        except QuizError:
+            pass  # not known
+        return error
+
+    def time_left(self, quiz_id, attempt):
+        """The time an open attempt has left in seconds, by Canvas's clock (None: no limit). Always asked for anew."""
+        row = self._quiz(quiz_id)
+        api = self.make_api()
+        try:
+            sub = self._in_progress(api, row)
+            if not sub or sub["attempt"] != attempt:
+                raise QuizError(FINISHED, "finished")
+            timing = api.get(f"courses/{row['course_id']}/quizzes/{quiz_id}/submissions/{sub['id']}/time")
+        except CanvasError as e:
+            raise self._canvas_error(e, "check the time left") from None
+        return {"attempt": attempt, "time_left": timing.get("time_left")}
 
     def attempt(self, quiz_id):
         """The open attempt's questions, your saved answers and the time left (nothing secret)."""
@@ -173,7 +241,7 @@ class Quizzes:
         return {"quiz_id": quiz_id, "attempt": state["attempt"], "end_at": timing.get("end_at"),
                 "time_left": timing.get("time_left"), "questions": [self._question(q) for q in items]}
 
-    def answer(self, quiz_id, answers):
+    def answer(self, quiz_id, attempt, answers):
         """Saves answers in Canvas: [{"id": question id, "answer": ...}], in the shapes Canvas expects."""
         if not isinstance(answers, list) or not answers or len(answers) > 200:
             raise QuizError("Nothing to save.")
@@ -182,21 +250,19 @@ class Quizzes:
             if not isinstance(a, dict) or not isinstance(a.get("id"), int):
                 raise QuizError("An answer is missing its question.")
             clean.append({"id": a["id"], "answer": _check_answer(a.get("answer"))})
-        state = self._state(quiz_id)
+        state = self._state(quiz_id, attempt)
         try:
             self.make_api().send("POST", f"quiz_submissions/{state['id']}/questions", json_body={
                 "attempt": state["attempt"], "validation_token": state["token"], "quiz_questions": clean})
         except CanvasError as e:
-            if e.status in (400, 403):  # finished meanwhile (time ran out, turned in in Canvas)
-                self.forget(quiz_id)
-            raise self._canvas_error(e, "save your answer") from None
+            raise self._refused(e, quiz_id, attempt, "save your answer") from None
         return {"saved": len(clean), "at": time.time()}
 
-    def turn_in(self, quiz_id, confirm=False):
+    def turn_in(self, quiz_id, attempt, confirm=False):
         """Hands the attempt in. Returns your score where the quiz shows it."""
         if not confirm:
             raise QuizError("Turning in needs your confirmation.")
-        state = self._state(quiz_id)
+        state = self._state(quiz_id, attempt)
         api = self.make_api()
         # Canvas doesn't hand back your answers once an attempt is finished, so keep them now
         try:
@@ -205,15 +271,32 @@ class Quizzes:
             log.warning("quiz %s: couldn't keep the answers: %s", quiz_id, e)
             snapshot = None
         path = f"courses/{state['course_id']}/quizzes/{quiz_id}/submissions/{state['id']}/complete"
+        sub = {}
         try:
             sub = _first(api.send("POST", path, {"attempt": state["attempt"], "validation_token": state["token"]})) or {}
         except CanvasError as e:
-            raise self._canvas_error(e, "turn in the quiz") from None
+            if not _unanswered(e):
+                raise self._refused(e, quiz_id, attempt, "turn in the quiz") from None
+            log.warning("quiz %s: no answer to turning in: %s", quiz_id, e)
+            try:  # perhaps only the answer got lost: if the attempt is over now, it was turned in
+                turned_in = not self._still_open(quiz_id, attempt)
+            except QuizError:
+                turned_in = False
+            if not turned_in:
+                raise QuizError("Canvas didn't answer, so it's not known whether the quiz was turned in. Check it in "
+                                "Canvas.", "unsure") from None
         finally:
             self.forget(quiz_id)
-        self.refresh_results(quiz_id, api)
-        if snapshot is not None:
-            self._save_review(quiz_id, state["attempt"], snapshot, "app", api, state["id"])
+        # It's turned in: whatever goes wrong from here on must not look as if it wasn't
+        try:
+            self.refresh_results(quiz_id, api)
+            if not sub.get("attempt"):  # Canvas's answer got lost: the results say the same
+                results = json_list(self._quiz(quiz_id).get("results"))
+                sub = next((r for r in results if r.get("attempt") == attempt), {})
+            if snapshot is not None:
+                self._save_review(quiz_id, state["attempt"], snapshot, "app", api, state["id"])
+        except Exception as e:
+            log.warning("quiz %s: turned in, but couldn't update the results (%s)", quiz_id, type(e).__name__)
         return {"attempt": state["attempt"], "score": sub.get("score"), "kept_score": sub.get("kept_score"),
                 "points": sub.get("quiz_points_possible"), "workflow_state": sub.get("workflow_state"),
                 "result_url": sub.get("result_url")}
@@ -383,7 +466,7 @@ def _check_answer(a):
     def small(x):
         if isinstance(x, str):
             if len(x.encode("utf-8")) > MAX_TEXT:
-                raise QuizError("That answer is too long for Canvas.")
+                raise QuizError("That answer is too long for Canvas.", "refused")
             return True
         return isinstance(x, (int, float)) and not isinstance(x, bool)
     if a is None or small(a):
@@ -396,4 +479,4 @@ def _check_answer(a):
             return a
     if isinstance(a, dict) and len(a) <= 100 and all(isinstance(k, str) and small(v) for k, v in a.items()):
         return a
-    raise QuizError("That answer isn't in a form Canvas takes.")
+    raise QuizError("That answer isn't in a form Canvas takes.", "refused")

@@ -4,7 +4,10 @@ Tools that make Canvas (Chalmers first) quicker to study with. The main one is a
 your Canvas courses in your browser: instant to open, the same layout for every course, and for each task
 the files and pages that belong to it.
 
-Everything runs on your own computer with your own Canvas access token. Nothing is sent anywhere except to
+It's a **browser extension** for Firefox, Chrome and Edge. An earlier version that runs with Python still works, but new
+work goes into the extension.
+
+Everything runs on your own computer with your own Canvas login. Nothing is sent anywhere except to
 Canvas itself (and, only if you turn it on, to the AI service you choose).
 
 ## Download
@@ -13,7 +16,15 @@ Canvas itself (and, only if you turn it on, to the AI service you choose).
   (unzip it and keep the folders inside together)
 - **Or with Git:** `git clone https://github.com/Vacannot/EasyCanvas.git`
 
-## Get started with the study app
+## Get started: the browser extension
+
+No Python and no access token: it opens in a normal tab and uses the Canvas login your browser already has.
+
+It's new. It has been tested in Firefox and Chrome against a stand-in for Canvas, but not yet on the real one, and it isn't in
+the add-on stores, so you load it from this folder: [canvas-extension/README.md](canvas-extension/README.md) shows how, and how
+to bring over your data from the Python app.
+
+## The earlier Python app
 
 ### Windows: install it
 
@@ -47,17 +58,20 @@ More in [canvas-app/README.md](canvas-app/README.md).
 
 | Folder | What it is |
 |---|---|
-| [`canvas-app`](canvas-app/README.md) | **The study app**: upcoming tasks across your courses, each task with its material, pages and files readable in the app, search across everything, grades. Optional AI ranking. |
+| [`canvas-extension`](canvas-extension/README.md) | **The study app**, as a browser extension: upcoming tasks across your courses, each task with its material, pages and files readable in the app, search across everything, grades, quizzes and hand-ins. Optional AI ranking. |
+| [`canvas-app`](canvas-app/README.md) | The earlier version of the study app, with a Python backend. Gets fixes only. |
 | [`canvas-downloader`](canvas-downloader/README.md) | Saves a whole Canvas course to your computer (files, pages, assignments, recordings), organised like the course, for reading offline. |
 | [`canvas-mcp`](canvas-mcp/README.md) | Lets the Claude desktop app read your Canvas courses (read-only). Setup: [canvas-mcp/SETUP.md](canvas-mcp/SETUP.md). |
 
-The study app and the Claude server use the Canvas code in `canvas-downloader`, so keep the three folders
-side by side.
+The Python app and the Claude server use the Canvas code in `canvas-downloader`, so keep the three folders
+side by side. The extension needs none of them.
 
 ## Your data and Canvas
 
-- The app only **reads** Canvas. The exceptions are joining and leaving groups, and taking quizzes (starting
-  an attempt, saving your answers, turning it in). It asks you before joining, leaving, starting and turning in.
+- The app only **reads** Canvas. The exceptions are joining and leaving groups, taking quizzes (starting
+  an attempt, saving your answers, turning it in) and handing in assignments. It asks you before joining, leaving,
+  starting, turning in and handing in.
+- The extension keeps everything in your browser's storage for it. The rest of this list is about the Python app.
 - Your token is saved in your home folder (`.canvas_token`), never in this folder. The app's cache and your
   downloaded files stay in `canvas-app/data/` on your computer. **Settings → Forget my data** removes it all.
 - Files are downloaded only when you choose to, and a downloaded file is never overwritten.

@@ -1,0 +1,32 @@
+{
+  "manifest_version": 3,
+  "name": "EasyCanvas",
+  "version": "0.1.0",
+  "description": "A fast study view of your Canvas courses: what's due, and the files and pages each task needs. Your data stays in your browser.",
+  "homepage_url": "https://github.com/Vacannot/EasyCanvas",
+  "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" },
+  "action": {
+    "default_title": "Open EasyCanvas",
+    "default_icon": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png" }
+  },
+  "background": { "service_worker": "background.js", "scripts": ["background.js"] },
+  "permissions": ["cookies", "downloads", "notifications", "unlimitedStorage"],
+  "host_permissions": [
+    "https://canvas.chalmers.se/*",
+    "https://*.instructure.com/*",
+    "https://*.canvas-user-content.com/*",
+    "https://*.inscloudgate.net/*"
+  ],
+  "optional_host_permissions": ["https://*/*", "http://localhost/*", "http://127.0.0.1/*"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; frame-src 'self' blob:; connect-src 'self' blob: https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "easycanvas@vacannot.github.io",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+  "minimum_chrome_version": "121"
+}
