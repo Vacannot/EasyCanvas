@@ -5,7 +5,7 @@ import { Canvas } from "../extension/backend/canvas.js";
 import { CanvasError, SignInError } from "../extension/backend/errors.js";
 import { browserFetch } from "./fakeapi.js";
 import { startFakeCanvas } from "./fakecanvas.js";
-import { noPython, python } from "./parity.js";
+import { expected } from "./expected.js";
 
 const BASE = "https://canvas.example", API = `${BASE}/api/v1/`;
 const UNAUTHENTICATED = { status: "unauthenticated", errors: [{ message: "user authorization required" }] };
@@ -361,11 +361,11 @@ test("keys in Canvas's error texts are left out", async () => {
   }
 });
 
-test("error texts are the ones Python gives", { skip: noPython }, async () => {
+test("error texts are the ones Python gives", async () => {
   const bodies = [{ errors: [{ message: "a" }, "b", {}, 3] }, { errors: "text" }, { message: "m", status: "s" }, { status: "s" }, {},
     [1], "text", 5, null, { errors: [], message: "after an empty list" }, { errors: [{ message: "é".repeat(300) }] }, { message: "😀".repeat(250) }];
   const texts = [...bodies.map((b) => JSON.stringify(b)), "", "not json", "while(1);{\"message\":\"m\"}", "<html>"];
-  const theirs = python("import settings, canvas_api; out = [canvas_api._detail(t) for t in data]", texts);
+  const theirs = expected("canvas-errors", texts);
   const mine = [];
   for (const t of texts) {
     const e = await failure(scripted([new Response(t, { status: 400 })]).api.get("x"));

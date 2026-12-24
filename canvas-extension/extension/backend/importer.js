@@ -1,5 +1,5 @@
-// importer.js: bring your own things over from the Python app: Settings > "Export for the extension" there writes a zip
-// with export.json and the downloaded files (canvas-app/export.py). Only what you made or chose; courses come from a
+// importer.js: bring your own things over from the earlier Python app: Settings > "Export for the extension" there writes a zip
+// with export.json and the downloaded files. Only what you made or chose; courses come from a
 // sync. Nothing you already have here is replaced. The file is checked like any other input: ids are numbers, texts are
 // texts, and HTML is cleaned again, whatever the export says about it.
 import { FileError, ImportError, StoreError } from "./errors.js";

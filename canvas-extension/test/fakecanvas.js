@@ -8,7 +8,7 @@
 //   fake.state      what was asked, and the switches tests use (see class State)
 //   await fake.close()
 //
-// The sample data is canvas-app/test_app.py's (canvas_data, FakeQuizCanvas, HandInCanvas) with every date moved so
+// The sample data is the Python app's test_app.py's (canvas_data, FakeQuizCanvas, HandInCanvas) with every date moved so
 // that its "today" (2026-12-19 12:00 UTC) is now. test/e2e/fakecanvas-check.mjs compares the two.
 import http from "node:http";
 import crypto from "node:crypto";

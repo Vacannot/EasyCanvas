@@ -13,7 +13,7 @@ function contrast(a, b) {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-// [text colour, what's behind it]; test_app.py checks the ready-made themes against the same list
+// [text colour, what's behind it]; page.test.js checks the ready-made themes against the same list
 const READABLE = [["text", "bg"], ["text", "panel"], ["text", "rail"], ["text", "raise"], ["text", "field"], ["muted", "bg"], ["muted", "panel"],
                   ["muted", "rail"], ["muted", "raise"], ["accent", "bg"], ["accent", "panel"], ["accent", "raise"], ["on-fill", "fill"],
                   ["red", "bg"], ["red", "panel"], ["green", "bg"], ["blue", "bg"], ["amber", "bg"]];

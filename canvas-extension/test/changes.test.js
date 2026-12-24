@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as changes from "../extension/backend/changes.js";
-import { noPython, python } from "./parity.js";
+import { expected } from "./expected.js";
 import { row, sampleCache, sampleData } from "./sample.js";
 
 const kinds = (cache) => changes.unseen(cache).map((c) => `${c.kind} ${c.item_id}`).sort();
@@ -148,7 +148,8 @@ test("routes", async () => {
   assert.equal((await post("/api/changes/notify", { on: "yes" }))[0], 400);
 });
 
-test("several syncs in a row record the same as in Python", { skip: noPython }, async () => {
+test("several syncs in a row record the same as in Python", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 24, 12) }); // (what's new depends on the date)
   const cache = await sampleCache();
   const downloads = [row("downloads", { file_id: 701, size: 5, modified_at: "2026-09-02T08:00:00Z" })];
   for (const d of downloads) await cache.saveDownload(d);
@@ -179,29 +180,12 @@ test("several syncs in a row record the same as in Python", { skip: noPython }, 
   }
   const mine = [];
   for (const d of steps) {
+    t.mock.timers.tick(1000);
     await sync(cache, d);
     mine.push(changes.unseen(cache));
     if (mine.length % 9 === 0) await changes.markSeen(cache, changes.unseen(cache).slice(0, 4).map((c) => c.id));
   }
-  const theirs = python(`
-import pathlib, tempfile
-import changes
-from cache import Cache, COURSE_TABLES
-folder = tempfile.TemporaryDirectory()
-cache = Cache(pathlib.Path(folder.name) / "c.sqlite3")
-asText = {"raw", "hand_in", "results", "members", "view", "old_copies"}
-def text(r): return {k: json.dumps(v) if k in asText and v is not None and v != "" else v for k, v in r.items()}
-cache.replace_courses([dict(id=1, name="Linear Algebra", code="MVE001", term=None, term_start=None, finished=0,
-  html_url=None, raw="{}", total_score=None, total_grade=None, total_hidden=0)])
-out = []
-for i, d in enumerate([data["steps"][0]] + data["steps"]):
-    cache.replace_course_data(1, {t: ([text(r) for r in d[t]] if t in COURSE_TABLES else d[t]) for t in d}, 6)
-    if i == 0:
-        for dl in data["downloads"]: cache.save_download(text(dl))
-        continue
-    out.append(changes.unseen(cache))
-    if len(out) % 9 == 0: changes.mark_seen(cache, [c["id"] for c in changes.unseen(cache)[:4]])
-`, { steps, downloads });
+  const theirs = expected("changes", { steps, downloads });
   const plain = (list) => list.map(({ id, at, ...c }) => c);
   assert.ok(mine.at(-1).length > 20, "enough happened");
   // times and ids aside (Python uses a freed id again), the same lines; and in the same order where marking doesn't

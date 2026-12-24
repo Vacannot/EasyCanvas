@@ -1,4 +1,4 @@
-// backend/ai.js: AITests and AIReviewTests of canvas-app/test_app.py. Left out: test_command_line_tools (an extension
+// backend/ai.js: AITests and AIReviewTests of the Python app's test_app.py. Left out: test_command_line_tools (an extension
 // can't start programs).
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -10,7 +10,7 @@ import { AIError } from "../extension/backend/errors.js";
 import { MAIN } from "../extension/backend/relevance.js";
 import { MemoryStore } from "../extension/backend/store.js";
 import { KEY, aiApp, startFakeAI } from "./fakeai.js";
-import { noPython, python, seeded } from "./parity.js";
+import { expected, seeded } from "./expected.js";
 
 const fake = await startFakeAI();
 after(() => fake.close());
@@ -420,7 +420,7 @@ test("sha256", () => {
 });
 
 // ---------- the same as Python ----------
-test("prompts, notes and constants are Python's", { skip: noPython }, async () => {
+test("prompts, notes and constants are Python's", async () => {
   const random = seeded(1), pick = (list) => list[Math.floor(random() * list.length)];
   const words = ["Lab 2", "Föreläsning", "a|b", "x\ny", "tab\tx", "😀 pdf", " space ", "\u00a0nbsp", "very ".repeat(50)];
   const some = () => Array.from({ length: Math.floor(random() * 4) }, () => pick(words));
@@ -429,14 +429,7 @@ test("prompts, notes and constants are Python's", { skip: noPython }, async () =
     Array.from({ length: i }, (_x, n) => ({ type: pick(["file", "page"]), id: n, url: `p${n}`, name: pick(words), modules: some(),
       folder: pick(["", "f\n1"]), contains: pick(["", "z"]), reasons: some(), ai_link: pick(["", "why\nnot"]), excerpt: pick(["", "some text"]) }))]);
   const urls = ["", "https://api.example.org:8080/v1", "http://localhost:1/v1"];
-  const theirs = python(`
-import ai
-out = {"prompts": [], "system": ai.SYSTEM, "notes": [ai.privacy_note("custom", u) for u in data["urls"]]}
-for task, desc, cands in data["jobs"]:
-    p, ids = ai.build_prompt(task, desc, cands)
-    out["prompts"].append([p, [[k, c["id"]] for k, c in ids.items()]])
-out["providers"] = {k: v for k, v in ai.PROVIDERS.items() if v.get("kind") != "cli"}
-`, { jobs, urls });
+  const theirs = expected("ai-prompts", { jobs, urls });
   assert.deepEqual(jobs.map((j) => ai.buildPrompt(...j)).map(([p, ids]) => [p, [...ids].map(([k, c]) => [k, c.id])]), theirs.prompts);
   assert.equal(ai.SYSTEM, theirs.system);
   const cache = await emptyCache();
@@ -478,16 +471,9 @@ function answers(count) {
   });
 }
 
-test("answers are read as Python reads them", { skip: noPython }, () => {
+test("answers are read as Python reads them", () => {
   const texts = answers(6000), ids = ["c1", "c2", "c3"];
-  const theirs = python(`
-import ai
-def attempt(f):
-    try: return f()
-    except ai.AIError as e: return str(e)
-out = [[attempt(lambda: ai.read_rows(t, ("ranking", "results", "candidates"), "id")),
-        attempt(lambda: ai.parse_ranking(t, dict.fromkeys(data["ids"])))] for t in data["texts"]]
-`, { texts, ids });
+  const theirs = expected("ai-answers", { texts, ids });
   const attempt = (f) => {
     try { return f(); } catch (e) { if (e instanceof AIError) return e.message; throw e; }
   };
@@ -501,16 +487,14 @@ out = [[attempt(lambda: ai.read_rows(t, ("ranking", "results", "candidates"), "i
   assert.ok(read > 500, `only ${read} had rows`);
 });
 
-test("merging is Python's", { skip: noPython }, () => {
+test("merging is Python's", () => {
   const random = seeded(3), jobs = Array.from({ length: 200 }, () => {
     const cands = Array.from({ length: Math.floor(random() * 40) }, (_, i) => ({ type: "file", id: i, name: `n${i}`, reasons: [],
       score: Math.floor(random() * 50), ...(random() < 0.1 ? { ai_link: "x" } : {}), modules: ["m"] }));
     const rated = cands.flatMap((c, i) => (random() < 0.7 ? [[`c${i + 1}`, Math.floor(random() * 11), "r"]] : []));
     return [cands, rated];
   });
-  const theirs = python(`
-import ai, relevance
-out = [ai.merge(c, {f"c{n}": x for n, x in enumerate(c, 1)}, [tuple(x) for x in r], relevance.MAIN) for c, r in data]`, jobs);
+  const theirs = expected("ai-merging", jobs);
   const mine = jobs.map(([c, r]) => ai.merge(new Map(c.map((x, i) => [`c${i + 1}`, x])), r, MAIN));
   assert.deepEqual(mine, theirs);
 });

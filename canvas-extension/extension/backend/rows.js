@@ -1,6 +1,5 @@
 // Turning Canvas's answers into the cache's rows: what a task is, its kind and status, which courses
-// are finished, and one function per kind of row. No requests here (sync.js does those). A port of canvas-app/rows.py;
-// columns that hold JSON text there hold the value itself here.
+// are finished, and one function per kind of row. No requests here (sync.js does those).
 import * as content from "./content.js";
 import { rstrip } from "./html.js";
 

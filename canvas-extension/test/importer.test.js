@@ -8,7 +8,7 @@ import { MemoryStore } from "../extension/backend/store.js";
 import { crc32, openZipBlob } from "../extension/backend/zip.js";
 import { BASE, fakeApi } from "./fakeapi.js";
 import { makeZip } from "./fakecanvas.js";
-import { noPython, python } from "./parity.js";
+import { expected } from "./expected.js";
 import { sampleCache } from "./sample.js";
 
 const NOT_OURS = "This isn't an EasyCanvas export. In the earlier app, choose Settings → Export for the extension.";
@@ -60,43 +60,8 @@ const download = (values) => ({ file_id: 701, course_id: 1, name: "Lecture 1.pdf
 const attempt = (questions, values = {}) => ({ quiz_id: 41, attempt: 1, saved_at: 9,
   review: { source: "app", questions }, ...values });
 
-test("an export made by the Python app itself", { skip: noPython }, async () => {
-  const zip = python(`
-import base64, pathlib
-import settings  # (first: it makes the modules shared with canvas-downloader importable)
-import cache, content, export, files
-home = pathlib.Path("data").resolve()
-(home / "files" / "MVE001").mkdir(parents=True)
-c = cache.Cache(home / "cache.sqlite3")
-for id, name, path, body, old in [
-        (701, "Lecture 1.pdf", "files/MVE001/701-Lecture 1.pdf", b"%PDF1", ["files/MVE001/701-Lecture 1 (old 2026-01-01).pdf"]),
-        (703, "Å ä.txt", "files/MVE001/703-x.txt", "pytagoräisk".encode(), []),
-        (705, "gone.txt", "files/MVE001/705-gone.txt", None, [])]:
-    if body is not None:
-        (home / path).write_bytes(body)
-    for o in old:
-        (home / o).write_bytes(b"%PDF0")
-    with c.connect() as db:
-        db.execute("INSERT INTO downloads (file_id, course_id, name, path, size, updated_at, modified_at, fetched_at, old_copies)"
-                   " VALUES (?, 1, ?, ?, ?, NULL, '2026-09-02T08:00:00Z', 7, ?)", (id, name, path, len(body or b""), json.dumps(old)))
-with c.connect() as db:
-    db.execute("INSERT INTO course_nicknames VALUES (1, 'Linalg')")
-    db.execute("INSERT INTO hidden VALUES ('task', 12), ('course', 2)")
-    db.execute("INSERT INTO task_obligation VALUES (11, 'bonus')")
-def resolve(info, use):
-    if use == "image":
-        return f"/files/{info['id']}/image?course=1"
-    return "/#/task/11" if info["kind"] == "assignment" else None
-html = content.clean('<p>See <a href="/courses/1/assignments/11" title="a &gt; b">it</a> and '
-                     '<a href="https://other.example/">that</a> <img src="/courses/1/files/705/preview" alt="p"></p>',
-                     "https://canvas.example", resolve)
-c.save_quiz_review(41, 2, {"source": "app", "questions": [
-    {"id": 1, "type": "multiple_choice_question", "name": "Q", "points": 2.0, "html": html, "answer": 21, "flagged": False,
-     "answerable": True, "choices": [{"id": 21, "text": "Yes", "html": None}, {"id": 22, "text": "", "html": html}],
-     "correct": True, "earned": 2.0}]}, 5.5)
-target = home / "export.zip"
-count = export.write(c, files.Files(c, None, home), target)
-out = [count, base64.b64encode(target.read_bytes()).decode(), html]`);
+test("an export made by the Python app itself", async () => {
+  const zip = expected("importer-export");
   const [count, base64, theirHtml] = zip;
   assert.equal(count, 2, "a file deleted by hand isn't in it");
   assert.ok(theirHtml.includes('href="/#/task/11"') && theirHtml.includes('src="/files/705/image?course=1"'));

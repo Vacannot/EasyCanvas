@@ -1,13 +1,12 @@
 // office.js: Word, PowerPoint and Excel files to HTML, and files inside zips.
 import assert from "node:assert/strict";
-import {existsSync, readdirSync, readFileSync} from "node:fs";
 import {join} from "node:path";
 import {test} from "node:test";
 
 import {clean} from "../extension/backend/content.js";
 import * as office from "../extension/backend/office.js";
 import {makeZip} from "./fakecanvas.js";
-import {CANVAS_APP, noPython, python} from "./parity.js";
+import {expected} from "./expected.js";
 
 const BASE = "https://canvas.example.edu";
 const PNG = Buffer.from("89504e470d0a1a0a0000000d494844520000000100000001080600000"
@@ -139,30 +138,18 @@ test("a part that unpacks to more than 30 MB isn't read", () => {
   assert.throws(() => office.zipRead(big, 0), error);
 });
 
-test("numbers with six digits that count, as Python writes them", {skip: noPython}, () => {
+test("numbers with six digits that count, as Python writes them", () => {
   const texts = ["0.30000000000000004", "123456.500000", "123457.500000", "1000005.000000", "0.00001234567",
     "-0.0000000",
     "99999.95000000", "999999.500000", "0.0001000000", "-12345678.123456", "2.5000005", "1234565.0000000",
       "0.000012345650"];
   for (let i = 1; i < 3000; i++) texts.push((Math.sin(i) * 10 ** (i % 14 - 6)).toFixed(6 + i % 9));
-  const theirs = python(`out = [f"{float(t):.6g}" for t in data]`, texts);
+  const theirs = expected("office-numbers", texts);
   assert.deepEqual(texts.map(office.sixDigits), theirs);
 });
 
-const RENDER = `
-import base64, io, office
-out = []
-for name, raw in data:
-    try:
-        out.append(office.render(io.BytesIO(base64.b64decode(raw)), name))
-    except (ValueError, OverflowError):
-        out.append(False)  # Python stops with an error of its own
-    except Exception:
-        out.append(None)
-`;
-
 function compare(cases) {
-  const theirs = python(RENDER, cases.map(([name, raw]) => [name, Buffer.from(raw).toString("base64")]));
+  const theirs = expected("office", cases.map(([name, raw]) => [name, Buffer.from(raw).toString("base64")]));
   const differ = [];
   cases.forEach(([name, raw], i) => {
     let ours = null;
@@ -183,7 +170,7 @@ function dice(seed) {
   };
 }
 
-test("same HTML as Python for all kinds of content", {skip: noPython}, () => {
+test("same HTML as Python for all kinds of content", () => {
   const roll = dice(9), cases = [["lab.docx", DOCX]];
   const pick = (list) => list[roll(list.length)];
   const many = (n, make) => Array.from({length: roll(n)}, make).join("");
@@ -233,15 +220,4 @@ test("same HTML as Python for all kinds of content", {skip: noPython}, () => {
   assert.ok(good > 700, `only ${good} files have content`);
   assert.ok(stopped < 30, `Python stopped on ${stopped}`);
   assert.deepEqual(differ, []);
-});
-
-test("same HTML as Python for the user's own files", {
-  skip: noPython || (existsSync(join(CANVAS_APP, "data", "files")) ? false : "no real files on this computer"),
-}, (t) => {
-  const folder = join(CANVAS_APP, "data", "files");
-  const names = readdirSync(folder, {recursive: true}).filter((n) => /\.(docx|pptx|xlsx)$/i.test(n));
-  if (!names.length) return t.skip("no Office files among them");
-  // (only counts and numbers are ever shown: the files are private)
-  const {differ} = compare(names.map((n) => [n, readFileSync(join(folder, n))]));
-  assert.equal(differ.length, 0, `${differ.length} of ${names.length} files differ`);
 });

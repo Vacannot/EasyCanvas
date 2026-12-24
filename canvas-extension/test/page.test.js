@@ -1,4 +1,4 @@
-// The page's own rules (a port of PageTests in canvas-app/test_app.py), and what the extension may contain
+// The page's own rules (a port of PageTests in the Python app's test_app.py), and what the extension may contain
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";

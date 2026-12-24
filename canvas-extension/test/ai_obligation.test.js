@@ -1,12 +1,11 @@
-// backend/ai_obligation.js: AIObligationUnitTests and AIObligationTests of canvas-app/test_app.py (all of them).
+// backend/ai_obligation.js: AIObligationUnitTests and AIObligationTests of the Python app's test_app.py (all of them).
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
 import * as aiFiles from "../extension/backend/ai_files.js";
 import * as aiObligation from "../extension/backend/ai_obligation.js";
 import { KEY, aiApp, startFakeAI } from "./fakeai.js";
 import { makePdf } from "./fakecanvas.js";
-import { differing, noPython, noRealData, python, seeded } from "./parity.js";
-import { PYTHON_CACHE, realCache } from "./realdata.js";
+import { differing, expected, seeded } from "./expected.js";
 import { SAMPLE_VERSION, sampleData } from "./sample.js";
 
 const fake = await startFakeAI();
@@ -144,7 +143,7 @@ test("Stop while the AI works, and one run at a time", async () => {
 });
 
 // ---------- the same as Python ----------
-test("excerpts, questions, notes and labels are Python's", { skip: noPython }, async () => {
+test("excerpts, questions, notes and labels are Python's", async () => {
   const random = seeded(5), pick = (list) => list[Math.floor(random() * list.length)], int = (n) => Math.floor(random() * n);
   const bits = ["måste", "must", "mustå", "MUST", "pass", "passé", "Pass.", "grade", "grader", "upgrade ", "krav:", "bonus", "Obligatoriskt",
     "godkänt", "lunch", "bok", "😀", "x\n", "\n\n", ".", "!", "? ", "; ", "\u00a0", "\x1c", "\ufeff", "\u2028", "\x85", "a b c", "VALFRI", "…"];
@@ -161,17 +160,7 @@ test("excerpts, questions, notes and labels are Python's", { skip: noPython }, a
     label: pick(["required", " Bonus", "OPTIONAL", "maybe", null]), quote: pick(quotes) })) }));
   const srcs = [["Syllabus", "All labs."], ["Page “x”", "y"]], base = "http://127.0.0.1:9/v1";
   const titles = ["Kurs-PM", "kurs  pm", "Kurs\u00a0PM", "Course-memo", "course information", "coursework", "OM KURSEN", "VÄLKOMMEN", "Vecka 1", "SYLLABUS", "pm"];
-  const theirs = python(`
-import ai, ai_obligation as o, settings
-ids = {"t1": 1, "t2": 2, "t3": 3}
-prompt, tids = o.build_prompt("C", data["srcs"], data["tasks"])
-ai._write_json(settings.AI_CONFIG_FILE, {"provider": "custom", "base_url": data["base"]})
-o.agree(7)
-out = {"excerpts": [o.excerpts(t) for t in data["texts"]], "prompt": [prompt, list(map(list, tids.items()))],
-       "parsed": [o.parse(r, ids, data["sent"]) for r in data["replies"]], "system": o.SYSTEM,
-       "titles": [bool(o.PM_TITLE.search(t)) for t in data["titles"]],
-       "notes": [o.privacy_note(f) for f in (False, True)], "agreed": o.ai_files._config()["course_agreed"]}
-`, { texts, tasks, sent, replies, srcs, base, titles });
+  const theirs = expected("ai-obligation", { texts, tasks, sent, replies, srcs, base, titles });
   assert.deepEqual(differing(texts.map((t) => aiObligation.excerpts(t)), theirs.excerpts), []);
   const [prompt, tids] = aiObligation.buildPrompt("C", srcs, tasks);
   assert.deepEqual([prompt, [...tids]], theirs.prompt);
@@ -193,33 +182,4 @@ out = {"excerpts": [o.excerpts(t) for t in data["texts"]], "prompt": [prompt, li
   await post("/api/ai/obligation/run", { course_id: 1, agree: true }); // (nobody there: only the agreement counts)
   assert.deepEqual([theirs.agreed, cache.getState("ai_config").course_agreed],
     [["obligation|127.0.0.1:9|7|v1"], ["obligation|127.0.0.1:9|1|v1"]]);
-});
-
-test("the same questions for the real courses", { skip: noRealData, timeout: 300_000 }, async () => {
-  const cache = await realCache();
-  const ids = cache.courses().map((c) => c.id);
-  await cache.setState("ai_config", { provider: "custom", base_url: "https://ai.example/v1", model: "m", courses: ids, read_files: ids });
-  const theirs = python(`${PYTHON_CACHE}
-import ai, ai_files, ai_obligation as o, app, files, filetext, pathlib, settings
-ai._write_json(settings.AI_CONFIG_FILE, {"provider": "custom", "base_url": "https://ai.example/v1", "courses": data, "read_files": data})
-real = files.Files(cache, None, pathlib.Path(app.__file__).parent / "data")
-names = {c["id"]: c["name"] for c in cache.courses()}
-out = {"courses": [], "texts": {}}
-for d in cache.downloads().values():
-    if o.PM_TITLE.search(d["name"] or "") and filetext.readable(d["name"]):
-        path = real.local_path(d["file_id"])
-        out["texts"][str(d["file_id"])] = filetext.text(path, d["name"], o.MAX_FILE_READ) if path else ""
-for cid in data:
-    srcs = o.sources(cache, cid, real.local_path)
-    out["courses"].append([srcs, o.build_prompt(names[cid], srcs, cache.tasks(cid))[0]])
-`, ids);
-  const files = { text: async (id) => theirs.texts[id] || "" };
-  const mine = [];
-  for (const id of ids) {
-    const srcs = await aiObligation.sources(cache, id, files);
-    mine.push([srcs, aiObligation.buildPrompt(cache.courses().find((c) => c.id === id).name, srcs, cache.tasks(id))[0]]);
-  }
-  assert.deepEqual(differing(mine, theirs.courses, ids), [], "courses whose questions differ (ids)");
-  console.log(`real data: ${ids.length} courses, ${mine.filter(([s]) => s.length).length} with texts about requirements, ` +
-    `${Object.keys(theirs.texts).length} course PM files`);
 });

@@ -1,14 +1,12 @@
 // filetext.js (text from any kind of file) and textclient.js (the same in a worker, with a time limit).
 import assert from "node:assert/strict";
-import {existsSync, readdirSync, readFileSync} from "node:fs";
-import {join} from "node:path";
 import {test} from "node:test";
 import {Worker as Thread} from "node:worker_threads";
 
 import * as filetext from "../extension/backend/filetext.js";
 import {TextClient} from "../extension/backend/textclient.js";
 import {makeDocx, makePdf, makePptx, makeXlsx, makeZip} from "./fakecanvas.js";
-import {CANVAS_APP, noPython, python} from "./parity.js";
+import {expected} from "./expected.js";
 
 test("kinds of files", () => {
   assert.deepEqual(["a.PDF", "b.docx", "c.zip", "d.m", "e.exe", ".pdf", "pdf", "", null].map(filetext.kind),
@@ -45,23 +43,8 @@ test("text files in old encodings", () => {
   assert.equal(filetext.decodeText(Buffer.from("\ufeffå")), "\ufeffå");
 });
 
-const THEIRS = `
-import base64, os, pathlib, tempfile, filetext
-folder = tempfile.mkdtemp()
-out = []
-for i, (name, raw, limit) in enumerate(data):
-    path = pathlib.Path(folder) / f"{i}-{name}"
-    path.write_bytes(base64.b64decode(raw))
-    try:
-        out.append(filetext.text(path, name, limit, remember=False))
-    except Exception:  # on some damaged files Python stops with an error; here they just have no text
-        out.append(False)
-    path.unlink()
-os.rmdir(folder)
-`;
-
 async function compare(cases) {
-  const theirs = python(THEIRS, cases.map(([name, raw, limit]) => [name, Buffer.from(raw).toString("base64"), limit]));
+  const theirs = expected("filetext", cases.map(([name, raw, limit]) => [name, Buffer.from(raw).toString("base64"), limit]));
   const differ = [];
   for (const [i, [name, raw, limit]] of cases.entries()) {
     if (theirs[i] === false) continue;
@@ -71,7 +54,7 @@ async function compare(cases) {
   return {differ, good: theirs.filter(Boolean).length, stopped: theirs.filter((t) => t === false).length};
 }
 
-test("same text as Python", {skip: noPython}, async () => {
+test("same text as Python", async () => {
   const cases = [];
   const files = [["a.docx", makeDocx()], ["b.PPTX", makePptx()], ["c.xlsx", makeXlsx()], ["d.pdf",
     makePdf("Räkna \x93")],
@@ -94,19 +77,6 @@ test("same text as Python", {skip: noPython}, async () => {
   assert.ok(good > 150, `only ${good} have text`);
   assert.ok(stopped < 100, `Python stopped on ${stopped}`);
   assert.deepEqual(differ, []);
-});
-
-test("same text as Python for the user's own files", {
-  skip: noPython || (existsSync(join(CANVAS_APP, "data", "files")) ? false : "no real files on this computer"),
-}, async (t) => {
-  const folder = join(CANVAS_APP, "data", "files");
-  const names = readdirSync(folder, {recursive: true}).filter(filetext.readable);
-  const cases = names.map((n) => [n.replace(/.*[\\/]/, ""), readFileSync(join(folder, n)), 200_000]);
-  const {differ, good, stopped} = await compare(cases);
-  assert.equal(stopped, 0);
-  // (only counts are ever shown: the files are private)
-  t.diagnostic(`${cases.length} files: ${good} with text, ${differ.length} differ`);
-  assert.equal(differ.length, 0);
 });
 
 // ---------- the worker ----------

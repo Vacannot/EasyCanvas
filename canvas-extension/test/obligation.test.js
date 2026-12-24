@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LABELS, decide, guess } from "../extension/backend/obligation.js";
-import { differing, noPython, noRealData, python } from "./parity.js";
+import { expected } from "./expected.js";
 
 // Guesses on names like the ones in real Chalmers courses
 const label = (name, group = null, quizType = null) => guess({ name }, group, quizType)?.label ?? null;
@@ -43,7 +43,7 @@ test("your choice wins", () => {
   assert.equal(decide({ name: "Laboration 1" }, null, null, "required", ai).source, "you");
 });
 
-test("the same as Python", { skip: noPython }, () => {
+test("the same as Python", () => {
   const names = [...Object.keys(NAMES), "", null, "MANDATORY", "ÖVNINGSTENTA 3", "övningstenta", "Självtest", "Xbonus",
     "åbonus", "1bonus", "_bonus",
     "bonus_å", "Bonusåäö x", "non-mandatory", "not  strikt obligatorisk", "inte\u00a0strikt\u00a0obligatoriska",
@@ -59,33 +59,10 @@ test("the same as Python", { skip: noPython }, () => {
     null], ["x", name, "assignment"]]);
   const ais = [null, {}, { label: "nonsense" }, ...LABELS.flatMap((l) => ["", null, "PM, Syllabus"].map((sources) =>
     ({ label: l, quote: "“q”", sources })))];
-  const theirs = python(`
-import obligation
-out = {"cases": [obligation.decide({"name": n}, g, q) for n, g, q in data["cases"]], "labels": list(obligation.LABELS),
-       "ai": [obligation.decide({"name": "Lab 1"}, None, None, m, a) for a in data["ais"] for m in (None, "bonus",
-         "nonsense")]}`, { cases, ais });
+  const theirs = expected("obligation", { cases, ais });
   assert.deepEqual(LABELS, theirs.labels);
   cases.forEach(([n, g, q], i) => assert.deepEqual(decide({ name: n }, g, q), theirs.cases[i], JSON.stringify([n, g,
     q])));
   assert.deepEqual(ais.flatMap((a) => [null, "bonus", "nonsense"].map((m) => decide({ name: "Lab 1" }, null, null, m,
     a))), theirs.ai);
-});
-
-test("every real task: the same as Python", { skip: noRealData }, (t) => {
-  // Private: only counts and ids may be shown.
-  const real = python(`
-import cache, obligation
-db = real_db()
-tasks = [dict(r) for r in db.execute("SELECT t.id, t.name, " + cache._OBLIGATION_COLUMNS + "FROM tasks t " +
-  cache._OBLIGATION_JOINS)]
-def found(d):
-    return {"label": d["ai_label"], "quote": d["ai_quote"], "sources": d["ai_sources"]} if d["ai_label"] else None
-out = {"tasks": tasks, "found": [found(d) for d in tasks],
-       "badges": [cache._with_obligation(dict(d))["obligation"] for d in tasks],
-       "rules": [obligation.decide(d, d["group_name"], d["quiz_type"]) for d in tasks]}`);
-  const ids = real.tasks.map((d) => d.id);
-  assert.deepEqual(differing(real.tasks.map((d) => decide(d, d.group_name, d.quiz_type)), real.rules, ids), []);
-  assert.deepEqual(differing(real.tasks.map((d, i) => decide(d, d.group_name, d.quiz_type, d.my_obligation,
-    real.found[i])), real.badges, ids), []);
-  t.diagnostic(`${ids.length} real tasks, ${real.rules.filter(Boolean).length} with a guess: no differences`);
 });

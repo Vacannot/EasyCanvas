@@ -1,4 +1,4 @@
-// Search over plain text in memory, in place of the Python app's FTS5 tables. It finds, ranks and marks as FTS5
+// Search over plain text in memory, It finds, ranks and marks as SQLite's FTS5
 // does: words as its unicode61 tokenizer splits them with remove_diacritics 2 ("lab" finds "Läb"), bm25 for the
 // order, and its highlight() and snippet().
 //

@@ -1,5 +1,6 @@
 // inflate.js, zip.js, zipnames.js and xml.js: what they read, and that they read it as Python does.
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import {test} from "node:test";
 import zlib from "node:zlib";
 
@@ -8,7 +9,7 @@ import {parseXML, XMLError} from "../extension/backend/xml.js";
 import {BadZipFile, crc32, decodeName, openZip, openZipBlob} from "../extension/backend/zip.js";
 import * as zipnames from "../extension/backend/zipnames.js";
 import {makeZip} from "./fakecanvas.js";
-import {noPython, python} from "./parity.js";
+import {expected} from "./expected.js";
 
 const b64 = (bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 const unb64 = (text) => new Uint8Array(Buffer.from(text, "base64"));
@@ -73,7 +74,7 @@ test("inflate: fast enough for big files", () => {
   assert.ok(ms < 800, `8 MB took ${ms.toFixed(0)} ms`);  // (10 MB/s; normally it's over 100)
 });
 
-test("inflate: same as Python's zlib on cut and damaged streams", {skip: noPython}, () => {
+test("inflate: same as Python's zlib on cut and damaged streams", () => {
   const roll = dice(3), cases = [];
   for (let k = 0; k < 1500; k++) {
     const packed = Buffer.from(zlib.deflateSync(sample(roll, roll(3000), 1 + roll(256)),
@@ -82,18 +83,10 @@ test("inflate: same as Python's zlib on cut and damaged streams", {skip: noPytho
     if (roll(3) === 0) for (let i = roll(3); i >= 0 && changed.length; i--) changed[roll(changed.length)] = roll(256);
     cases.push(b64(changed));
   }
-  const theirs = python(`
-import base64, zlib
-out = []
-for c in data:
-    try:
-        out.append(base64.b64encode(zlib.decompressobj().decompress(base64.b64decode(c))).decode())
-    except zlib.error:
-        out.append(None)
-`, cases);
+  const theirs = expected("inflate", cases);
   const differ = cases.flatMap((c, i) => {
     const {data, status} = inflateStatus(unb64(c));
-    return (status === "damaged" ? null : b64(data)) === theirs[i] ? [] : [i];
+    return (status === "damaged" ? null : createHash("sha256").update(data).digest("hex").slice(0, 16)) === theirs[i] ? [] : [i];
   });
   assert.ok(theirs.filter((t) => t === null).length > 100, "some are damaged");
   assert.deepEqual(differ, []);
@@ -140,71 +133,6 @@ test("zip: a Blob is read in parts", async () => {
   assert.ok(read < 400_000, "not the whole file");
 });
 
-const ZIPS = `
-import base64, io, random, struct, warnings, zipfile
-warnings.simplefilter("ignore")
-rnd = random.Random(4)
-def build(names, comment=b"", method=zipfile.ZIP_DEFLATED, before=b"", big=False):
-    buf = io.BytesIO()
-    buf.write(before)
-    with zipfile.ZipFile(buf, "w", method) as z:
-        for i, n in enumerate(names):
-            body = b"" if n.endswith("/") else (b"%d " % i) * rnd.randrange(300)
-            if big:
-                with z.open(zipfile.ZipInfo(n), "w", force_zip64=True) as f:
-                    f.write(body)
-            else:
-                z.writestr(n, body)
-        z.comment = comment
-    return buf.getvalue()
-names = ["lab/", "lab/main.m", "lab/R\\u00e4kna.txt", "\\u03b1.txt", "__MACOSX/lab/._main.m", "a/b\\\\c.txt", "a.txt", "a.txt"]
-zips = [build(names), build(names, b"a comment"), build(names, before=b"#!/bin/sh junk"), build([]), build(names, big=True),
-        build(names, method=zipfile.ZIP_STORED), build(names, method=zipfile.ZIP_BZIP2), build(names, b"PK\\x05\\x06 twice"),
-        build([f"f{i}" for i in range(400)])]
-z64 = bytearray(build(names[:3]))  # a table of contents described by a zip64 record
-end = z64.rfind(b"PK\\x05\\x06")
-n, size, offset = struct.unpack("<HII", z64[end + 10:end + 20])
-z64[end + 8:end + 20] = b"\\xff" * 12
-z64[end:end] = struct.pack("<4sQHHIIQQQQ", b"PK\\x06\\x06", 44, 45, 45, 0, 0, n, n, size, offset) \\
-    + struct.pack("<4sIQI", b"PK\\x06\\x07", 0, end, 1)
-zips.append(bytes(z64))
-def patched(at, value, raw):
-    out = bytearray(raw)
-    i = out.find(b"PK\\x01\\x02")
-    out[i + at:i + at + len(value)] = value
-    return bytes(out)
-zips.append(patched(8, b"\\x01\\x00", zips[0]))   # encrypted
-zips.append(patched(8, b"\\x00\\x00", zips[0]))   # another name encoding than in the file's own header
-zips.append(patched(6, b"\\x50\\x00", zips[0]))   # needs a newer program
-cp437 = bytearray(build(["xx.txt"]))
-for i in (cp437.find(b"xx.txt"), cp437.rfind(b"xx.txt")):
-    cp437[i:i + 2] = b"\\x84\\x99"
-zips.append(bytes(cp437))
-for _ in range(1200):
-    raw = bytearray(rnd.choice(zips[:6] + zips[9:10]))
-    table = raw.rfind(b"PK\\x01\\x02")
-    for _ in range(rnd.randrange(1, 4)):
-        raw[rnd.randrange(len(raw)) if rnd.random() < .5 or table < 0 else rnd.randrange(max(0, table - 50), len(raw))] = \\
-            rnd.randrange(256)
-    zips.append(bytes(raw if rnd.random() < .8 else raw[:rnd.randrange(len(raw))]))
-def look(raw):
-    try:
-        z = zipfile.ZipFile(io.BytesIO(raw))
-    except Exception as e:
-        return None
-    files = []
-    for i in z.infolist():
-        try:
-            data = base64.b64encode(z.read(i)).decode()
-        except Exception:
-            data = None
-        # Windows' Python counts names ending in a backslash as folders too, but has already turned them into slashes
-        files.append([i.filename.replace("\\\\", "/"), i.file_size, i.compress_size, i.compress_type,
-                      i.filename.endswith(("/", "\\\\")), data])
-    return files
-out = [[base64.b64encode(raw).decode(), look(raw)] for raw in zips]
-`;
-
 /** What we make of it, in the snippet's shape. */
 async function look(open) {
   let zip;
@@ -227,8 +155,8 @@ async function look(open) {
   return files;
 }
 
-test("zip: same as Python's zipfile, damaged ones included", {skip: noPython}, async () => {
-  const cases = python(ZIPS), differ = [];
+test("zip: same as Python's zipfile, damaged ones included", async () => {
+  const cases = expected("zip"), differ = [];
   let good = 0;
   for (const [i, [raw, theirs]] of cases.entries()) {
     const bytes = unb64(raw);
@@ -243,9 +171,9 @@ test("zip: same as Python's zipfile, damaged ones included", {skip: noPython}, a
   assert.deepEqual(differ, []);
 });
 
-test("zip: old file name encoding", {skip: noPython}, () => {
+test("zip: old file name encoding", () => {
   const all = Uint8Array.from({length: 256}, (_, i) => i);
-  assert.equal(decodeName(all, 0), python(`out = bytes(range(256)).decode("cp437")`));
+  assert.equal(decodeName(all, 0), expected("cp437"));
 });
 
 // ---------- the names in a zip ----------
@@ -293,27 +221,8 @@ test("zipnames: not a zip, and the short line of names", async () => {
   assert.equal(zipnames.summary(["a.m", "b.m", "c.m"], 10), "a.m; b.m; … and 1 more");
 });
 
-test("zipnames: same as Python", {skip: noPython}, async () => {
-  const cases = python(`${ZIPS}
-import tempfile, os, zipnames
-answers = []
-for raw in zips:
-    def read_range(start, n):
-        part = raw[start:] if start < 0 else raw[start:start + n]
-        return part[:n], len(raw)
-    with tempfile.NamedTemporaryFile(delete=False) as f:
-        f.write(raw)
-    row = [base64.b64encode(raw).decode()]
-    for job in (lambda: zipnames.peek(read_range), lambda: zipnames.local(f.name)):
-        try:
-            names = job()
-            row += [names, zipnames.summary(names, 40)]
-        except Exception:
-            row += [None, None]
-    os.unlink(f.name)
-    answers.append(row)
-out = answers
-`);
+test("zipnames: same as Python", async () => {
+  const cases = expected("zipnames");
   const differ = [];
   for (const [i, [raw, ...theirs]] of cases.entries()) {
     const bytes = unb64(raw), ours = [];
@@ -355,7 +264,7 @@ test("xml: nothing that makes a small file huge", () => {
   assert.throws(() => parseXML("<a>&b;</a>"), XMLError);
 });
 
-test("xml: same as Python's ElementTree, damaged ones included", {skip: noPython}, () => {
+test("xml: same as Python's ElementTree, damaged ones included", () => {
   const roll = dice(6);
   const good = [
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\r\n<w:d xmlns:w="urn:w" w:a="1"><w:p>å&lt;b&gt;</w:p>\r\n</w:d>',
@@ -381,18 +290,7 @@ test("xml: same as Python's ElementTree, damaged ones included", {skip: noPython
   }
   cases.push(Buffer.from([0xFF, 0xFE, ...Buffer.from("<a>å</a>", "utf16le")]), Buffer.from("<a>\xe5</a>", "latin1"),
     Buffer.from('<?xml version="1.0" encoding="ISO-8859-1"?><a>\xe5</a>', "latin1"));
-  const theirs = python(`
-import base64
-from xml.etree import ElementTree as ET
-def dump(e):
-    return [e.tag, sorted(e.attrib.items()), e.text, e.tail, [dump(c) for c in e]]
-out = []
-for c in data:
-    try:
-        out.append(dump(ET.fromstring(base64.b64decode(c))))
-    except Exception:
-        out.append(None)
-`, cases.map(b64));
+  const theirs = expected("xml", cases.map(b64));
   const dump = (e) => [e.tag, Object.entries(e.attrs).sort(([a], [b]) => a < b ? -1 : 1), e.text, e.tail,
     e.children.map(dump)];
   const differ = [];

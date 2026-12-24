@@ -251,7 +251,7 @@ export class Files {
     return this.cache.file(fileId);
   }
 
-  /** Takes over a download from the Python app (importer.js). row: a downloads row without its keys; old: the earlier
+  /** Takes over a download from the earlier Python app (importer.js). row: a downloads row without its keys; old: the earlier
    * copies, [{blob, name, size, fetched_at}]. False, and nothing changed, if the file is downloaded here already. */
   async adopt(row, blob, old = []) {
     const round = this._round;

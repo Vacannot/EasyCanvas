@@ -1,5 +1,5 @@
 // Optional AI ranking of a task's material, and what the other AI jobs share (settings, keys, talking to the service,
-// reading its answers). A port of canvas-app/ai.py without the command-line tools: an extension can't start programs.
+// reading its answers). No command-line tools: an extension can't start programs.
 //
 // The rules in relevance.js always decide what the candidates are. The AI only reorders them and adds a short reason,
 // when the user presses "Rank with AI" on a task. Nothing runs in the background.

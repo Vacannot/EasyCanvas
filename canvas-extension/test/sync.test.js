@@ -1,4 +1,4 @@
-// The sync: SyncTests and the sync part of ChangesTests of canvas-app/test_app.py, what's new here (who is signed in, one
+// The sync: SyncTests and the sync part of ChangesTests of the Python app's test_app.py, what's new here (who is signed in, one
 // sync at a time, Forget my data), and the same syncs run by the Python app, table by table.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -11,8 +11,7 @@ import { MemoryStore } from "../extension/backend/store.js";
 import { fetchCourse, fetchCourses, fetchGroups, plainError, syncDue, Syncer, SYNC_VERSION } from "../extension/backend/sync.js";
 import { BASE, browserFetch, canvasData, FakeApi, fakeApi, signIn } from "./fakeapi.js";
 import { startFakeCanvas } from "./fakecanvas.js";
-import { noPython, python } from "./parity.js";
-import { loadRealData } from "./realdata.js";
+import { expected } from "./expected.js";
 
 const refused = (status, path = "x", text = "") => new CanvasError(status, `${BASE}/api/v1/${path}`, text);
 
@@ -612,54 +611,6 @@ test("what was synced is indexed for the search right away", async () => {
   assert.equal(cache.index.todo.size, 0);
 });
 
-// ---------- the same as Python ----------
-const RUN = `
-import pathlib, sqlite3, tempfile, time, datetime
-import sync, logging
-from cache import Cache, COURSE_TABLES
-from settings import CanvasError
-logging.disable(logging.CRITICAL)
-JSON = {"raw", "hand_in", "results", "members", "notes", "old_copies", "info"}
-class Fake:
-    def __init__(self, answers): self.answers, self.calls = answers, []
-    def ask(self, key, path, missing):
-        self.calls.append(key)
-        v = self.answers.get(key, missing)
-        if isinstance(v, dict) and "__refused__" in v: raise CanvasError(v["__refused__"], "https://canvas.example/api/v1/" + path, "no")
-        return json.loads(json.dumps(v))
-    def get(self, path, params=None): return self.ask(path, path, {"__refused__": 404})
-    def get_all(self, path, params=None):
-        params = params or {}
-        key = path + ("?completed" if params.get("enrollment_state") == "completed" else "")
-        if path.endswith("discussion_topics") and "only_announcements" not in params: key = path + "?discussions"
-        return self.ask(key, path, [])
-def run(scenario):
-    out = []
-    with tempfile.TemporaryDirectory() as folder:
-        cache = Cache(pathlib.Path(folder) / "c.sqlite3")
-        for step in scenario["steps"]:
-            for dl in step.get("downloads", []): cache.save_download(dict(dl, old_copies="[]"))
-            with cache.connect() as db:
-                for table, column, by in step.get("age", []): db.execute(f"UPDATE {table} SET {column} = {column} - ?", (by,))
-            fake = Fake(step["answers"])
-            time.sleep(0.04)
-            began = time.time()
-            s = sync.Syncer(cache, lambda: fake, scenario["base"])
-            s.run()
-            tables = {}
-            with cache.connect() as db:
-                for t in COURSE_TABLES + ("courses", "course_sync", "changes"):
-                    rows = [dict(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY " + ("rowid" if t == "links" else "1, 2"))]
-                    for r in rows:
-                        for k in r:
-                            if r[k] is not None and (k in JSON or (k == "view" and r[k] != "")): r[k] = json.loads(r[k])
-                    tables[t] = rows
-            st = s.status()
-            out.append({"began": began, "tables": tables, "calls": sorted(fake.calls),
-                        "status": {k: st[k] for k in ("error", "failed", "done", "total")}})
-    return out
-`;
-
 /** What a step left behind, comparable: times as "in this sync", "earlier" or as they were; rows in a fixed order. */
 function comparable({ began, tables, calls, status }) {
   const out = {};
@@ -675,7 +626,7 @@ function comparable({ began, tables, calls, status }) {
   return { tables: out, calls, status };
 }
 
-async function mine({ steps, base }) {
+async function mine({ steps, base }, clock) {
   const out = [];
   const { cache } = await setUp({ base });
   for (const step of steps) {
@@ -684,7 +635,7 @@ async function mine({ steps, base }) {
     const data = { "users/self": { id: 5 } };
     for (const [k, v] of Object.entries(step.answers)) data[k] = v?.__refused__ ? refused(v.__refused__, k.split("?")[0], "no") : v;
     const fake = new FakeApi(data);
-    await new Promise((r) => setTimeout(r, 5));
+    clock.tick(5000);
     const began = Date.now() / 1000;
     const syncer = new Syncer(cache, () => fake, base);
     await syncer.run();
@@ -703,7 +654,8 @@ const answers = (change = {}) => {
   return { ...data, ...change };
 };
 
-test("a sync leaves the same rows as Python's: first, second, later, and with each part refused", { skip: noPython }, async () => {
+test("a sync leaves the same rows as Python's: first, second, later, and with each part refused", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 24, 12) }); // (when a course is finished depends on it)
   const no = (status) => ({ __refused__: status });
   const scenarios = {
     "again and later": [{ answers: answers() }, { answers: answers() },
@@ -745,12 +697,10 @@ test("a sync leaves the same rows as Python's: first, second, later, and with ea
     }
   }
   const names = Object.keys(scenarios);
-  const theirs = python(`${RUN}
-from concurrent.futures import ThreadPoolExecutor
-with ThreadPoolExecutor(8) as pool: out = list(pool.map(run, data))`, names.map((n) => ({ steps: scenarios[n], base: BASE })));
+  const theirs = expected("sync", names.map((n) => ({ steps: scenarios[n], base: BASE })));
   let steps = 0, compared = 0;
   for (const [i, name] of names.entries()) {
-    const ours = await mine({ steps: scenarios[name], base: BASE });
+    const ours = await mine({ steps: scenarios[name], base: BASE }, t.mock.timers);
     ours.forEach((step, n) => {
       const a = comparable(step), b = comparable(theirs[i][n]);
       assert.deepEqual(a, b, `${name}, sync ${n + 1}`);
@@ -759,54 +709,6 @@ with ThreadPoolExecutor(8) as pool: out = list(pool.map(run, data))`, names.map(
     });
   }
   assert.ok(steps > 250 && compared > 10000, `${steps} syncs, ${compared} rows`);
-});
-
-test("the user's real courses sync to the same rows as in Python", { skip: noPython }, async (t) => {
-  const real = loadRealData();
-  if (!real) return t.skip("no real data on this computer");
-  // Canvas's answers, put together again from what the app stored
-  const data = { courses: real.courses.map(([, c]) => ({ ...c.raw, id: c.id, name: c.name })) };
-  for (const [id, d] of real.coursedata) {
-    const at = (path) => `courses/${id}/${path}`;
-    const subs = new Map(d.submissions.map((s) => [s.assignment_id, s.raw]));
-    data[at("assignments")] = d.tasks.map((x) => x.raw);
-    data[at("students/submissions")] = [...subs.values()];
-    data[at("modules")] = d.modules.map((m) => ({ ...m, items: d.module_items.filter((i) => i.module_id === m.id)
-      .map((i) => ({ ...i, content_details: { due_at: i.due_at, points_possible: i.points, locked_for_user: Boolean(i.locked) } })) }));
-    data[at("pages")] = d.pages.filter((p) => p.page_id).map(({ body, ...p }) => p);
-    for (const p of d.pages) if (!p.locked) data[at(`pages/${encodeURIComponent(p.url).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`)] = p;
-    data[at("folders")] = [...new Map(d.files.map((f) => [f.folder_id, { id: f.folder_id, full_name: `course files/${f.folder}` }])).values()].filter((f) => f.id);
-    data[at("files")] = id % 2 ? { __refused__: 403 } : d.files.map((f) => ({ ...f, display_name: f.name, locked: Boolean(f.locked) }));
-    for (const f of d.files) data[at(`files/${f.id}`)] = { ...f, display_name: f.name, locked: Boolean(f.locked) };
-    data[at("discussion_topics")] = d.announcements.map((a) => ({ ...a, author: { display_name: a.author } }));
-    data[at("discussion_topics?discussions")] = d.discussions.map((x) => ({ ...x, discussion_subentry_count: x.reply_count, author: { display_name: x.author }, locked: Boolean(x.locked) }));
-    for (const x of d.discussions) if (x.view) data[at(`discussion_topics/${x.id}/view`)] = x.view;
-    data[at("quizzes")] = d.quizzes.map((q) => ({ ...q, points_possible: q.points }));
-    for (const q of d.quizzes) data[at(`quizzes/${q.id}/submissions`)] = { quiz_submissions: q.results || [] };
-    data[at("assignment_groups")] = d.assignment_groups;
-    data[at("groups")] = d.groups;
-    data[`courses/${id}`] = { id, syllabus_body: d.course_info[0]?.syllabus };
-  }
-  const base = "https://canvas.chalmers.se";
-  const scenario = { base, steps: [{ answers: data }, { answers: data, age: [["files", "fetched_at", 4 * 86400]] }] };
-  const theirs = python(`${RUN}\nout = run(data)`, scenario);
-  const ours = await mine(scenario);
-  let rows = 0;
-  const different = [];
-  ours.forEach((step, n) => {
-    const a = comparable(step), b = comparable(theirs[n]);
-    for (const table of Object.keys(b.tables)) {
-      const [x, y] = [a.tables[table], b.tables[table]];
-      rows += y.length;
-      if (x.length !== y.length) different.push(`${table}: ${x.length} rows, ${y.length} in Python`);
-      else x.forEach((r, i) => { try { assert.deepEqual(r, y[i]); } catch { different.push(`${table} ${typeof r.id === "number" ? r.id : i}`); } });
-    }
-    if (JSON.stringify(a.calls) !== JSON.stringify(b.calls)) different.push(`calls of sync ${n + 1}`);
-    if (JSON.stringify(a.status) !== JSON.stringify(b.status)) different.push(`status of sync ${n + 1}`);
-  });
-  t.diagnostic(`${rows} rows compared`);
-  if (different.length) assert.fail(`${different.length} differ: ${different.slice(0, 10).join(", ")}`); // no content: it's private
-  assert.ok(rows > 100);
 });
 
 // ---------- with the real client, over HTTP ----------

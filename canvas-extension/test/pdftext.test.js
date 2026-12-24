@@ -1,12 +1,11 @@
 // pdftext.js: the text of a PDF.
 import assert from "node:assert/strict";
-import {existsSync, readdirSync, readFileSync} from "node:fs";
 import {join} from "node:path";
 import {test} from "node:test";
 import zlib from "node:zlib";
 
 import * as pdftext from "../extension/backend/pdftext.js";
-import {CANVAS_APP, noPython, python} from "./parity.js";
+import {expected} from "./expected.js";
 
 const latin1 = (text) => Buffer.from(text, "latin1");
 
@@ -92,25 +91,8 @@ test("cut counts characters as Python does", () => {
   assert.equal(pdftext.charCount("a😀b"), 3);
 });
 
-const THEIRS = `
-import base64, os, tempfile, pdftext
-out = []
-path = os.path.join(tempfile.mkdtemp(), "x.pdf")
-for raw, limit in data:
-    with open(path, "wb") as f:
-        f.write(base64.b64decode(raw))
-    try:
-        out.append(pdftext.text(path, limit))
-    except pdftext.PDFError:
-        out.append(None)
-    except Exception:
-        out.append(False)  # Python stops with an error of its own
-os.unlink(path)
-os.rmdir(os.path.dirname(path))
-`;
-
 function compare(cases) {
-  const theirs = python(THEIRS, cases.map(([raw, limit]) => [Buffer.from(raw).toString("base64"), limit]));
+  const theirs = expected("pdftext", cases.map(([raw, limit]) => [Buffer.from(raw).toString("base64"), limit]));
   const differ = [];
   cases.forEach(([raw, limit], i) => {
     let ours = null;
@@ -224,7 +206,7 @@ function anyPdf(roll) {
     + "trailer << /Root 1 0 R >>\n%%EOF");
 }
 
-test("same text as Python for all kinds of PDFs, damaged ones included", {skip: noPython}, () => {
+test("same text as Python for all kinds of PDFs, damaged ones included", () => {
   const roll = dice(11), cases = [];
   for (let i = 0; i < 900; i++) {
     let raw = anyPdf(roll);
@@ -238,17 +220,4 @@ test("same text as Python for all kinds of PDFs, damaged ones included", {skip: 
   assert.ok(good > 600, `only ${good} have text`);
   assert.ok(stopped < 100, `Python stopped on ${stopped}`);
   assert.deepEqual(differ, []);
-});
-
-test("same text as Python for the user's own files", {
-  skip: noPython || (existsSync(join(CANVAS_APP, "data", "files")) ? false : "no real files on this computer"),
-}, (t) => {
-  const folder = join(CANVAS_APP, "data", "files");
-  const names = readdirSync(folder, {recursive: true}).filter((n) => /\.pdf$/i.test(n));
-  if (!names.length) return t.skip("no PDFs among them");
-  const files = names.map((n) => readFileSync(join(folder, n))).filter((raw) => raw.length <= pdftext.MAX_BYTES);
-  const {differ, good} = compare(files.flatMap((raw) => [[raw, null], [raw, 600]]));
-  // (only counts are ever shown: the files are private)
-  t.diagnostic(`${files.length} files, each whole and cut: ${good} with text, ${differ.length} differ`);
-  assert.equal(differ.length, 0, `${differ.length} of ${files.length * 2} answers differ`);
 });

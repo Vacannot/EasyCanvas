@@ -1,6 +1,5 @@
 // Is a task required, optional or a bonus? Canvas has no such flag, so this is a guess from rules, with the reason
-// shown; when the rules aren't sure they say nothing. Your own choice (table task_obligation) always wins. A port of
-// canvas-app/obligation.py.
+// shown; when the rules aren't sure they say nothing. Your own choice (table task_obligation) always wins.
 //
 // Signals, strongest first (learned from real Chalmers courses, 2026-12-19):
 // - the task's or its assignment group's name: "Dugga-bonus", "Bonusuppgift" -> bonus; "Övningsduggor",

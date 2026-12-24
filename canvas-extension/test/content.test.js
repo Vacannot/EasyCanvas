@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { clean, links, parseLink, text, unquote, urljoin } from "../extension/backend/content.js";
 import { escapeHTML, parseHTML, splitSpace, strip, unescapeHTML } from "../extension/backend/html.js";
-import { differing, noPython, noRealData, python, seeded } from "./parity.js";
+import { expected, seeded } from "./expected.js";
 
 const BASE = "https://canvas.example";
 
@@ -168,11 +168,11 @@ test("too many attributes for the browser's RegExp: text, not an error", () => {
   assert.ok(out.startsWith("<b>a</b>&lt;a b=1") && out.endsWith("&gt;<i>c</i>"));
 });
 
-test("long broken texts: the same as Python", { skip: noPython }, () => {
+test("long broken texts: the same as Python", () => {
   const inputs = HOSTILE.flatMap((part) => ["", ">", "-->", "' x=\"1\">y<b>z"].map((end) => repeated(part, 2000) + end));
   inputs.push("<b>".repeat(500) + "</u>".repeat(500) + "</b><i>x</b></i>", "<!-- a <b>x</b> <!-- b <p title='>'>y</p>",
     "<![CDATA[ <b>x</b> <![CDATA[ y", "<p a='<b>x</b> <i>y</i> <a b=\"1\">z");
-  const theirs = python(PYTHON + "out = [results(t, 'https://canvas.example') for t in data]", inputs);
+  const theirs = expected("content-long", inputs);
   inputs.forEach((input, i) => theirs[i].forEach((their, k) => {
     if (their !== "python gives an error") {
       assert.ok(isDeepStrictEqual(results(input, BASE)[k], their), `text ${i} (${input.slice(0, 20)}), result ${k}`);
@@ -281,31 +281,13 @@ function nonsense(count) {
     pick(bits)).join(""));
 }
 
-const PYTHON = `
-import content
-def resolve(info, use):
-    if info["kind"] == "file":
-        if use == "image" and info.get("source"):
-            return "/kept/" + info["source"]
-        return f"/files/{info['id']}/image" if use == "image" else f"/index.html#/file/{info['id']}"
-    if info["kind"] == "page" and use == "link":
-        return f"/index.html#/course/{info['course_id']}/page/{info['url']}"
-def attempt(f, *a):
-    try:
-        return f(*a)
-    except (AssertionError, ValueError):
-        return "python gives an error"
-def results(t, base):
-    return [attempt(content.clean, t, base), attempt(content.clean, t, base, resolve), attempt(content.text, t),
-      attempt(content.links, t, base)]
-`;
 const keepSource = (info, use) => (use === "image" && info.source ? "/kept/" + info.source : resolve(info, use));
 const results = (t, base) => [clean(t, base), clean(t, base, keepSource).replaceAll(" data-canvas-file=", " src="),
   text(t), links(t, base)];
 
-test("clean, text and links: the same as Python", { skip: noPython }, (t) => {
+test("clean, text and links: the same as Python", (t) => {
   const inputs = [...HTML_CASES, ...nonsense(20000)];
-  const theirs = python(PYTHON + "out = [results(t, 'https://canvas.example') for t in data]", inputs);
+  const theirs = expected("content", inputs);
   let errors = 0;
   inputs.forEach((input, i) => {
     const mine = results(input, BASE); // (must never throw, also where Python does)
@@ -318,7 +300,7 @@ test("clean, text and links: the same as Python", { skip: noPython }, (t) => {
   t.diagnostic(`${inputs.length} texts, 4 results each; ${errors} results skipped because Python gives an error`);
 });
 
-test("character references, addresses and white space: the same as Python", { skip: noPython }, () => {
+test("character references, addresses and white space: the same as Python", () => {
   const urls = ["", "a", "/a", "//h", "//h/a", "?q", "#f", ";p", "a;p?q#f", "../..", "../../../x", "./", ".", "..",
     "a//b", "/a//b/../c", "a/", "a/.",
     "http://h", "http:a", "https:a", "https://h/a/../b", "mailto:x", "x:y", "1:2", "a:b/c", "?", "#", "a?b=c/../d",
@@ -329,14 +311,7 @@ test("character references, addresses and white space: the same as Python", { sk
   const quoted = ["%41", "%", "%4", "%zz", "%C3%A5", "%c3", "%c3å%a5", "%F0%9F%98%80", "%F0%9F%98", "%ED%A0%80",
     "%EF%BB%BFx", "a%2Fb+c", "%C3x%A5", "%E2%82"];
   const spaces = Array.from({ length: 0x3100 }, (_, i) => String.fromCharCode(i)).concat("\ufeff");
-  const theirs = python(`
-import html
-from html.entities import html5
-from urllib.parse import urljoin, unquote
-out = {"named": html5, "numbered": [html.unescape(f"&#{i};") for i in data["numbers"]],
-       "joined": [urljoin(b, u) for b, u in data["pairs"]], "unquoted": [unquote(q) for q in data["quoted"]],
-       "spaces": [not c.strip() for c in data["spaces"]], "split": [("a" + c + "b").split() for c in data["spaces"]],
-       "escaped": [html.escape(c, q) for c in data["spaces"][:128] for q in (True, False)]}`,
+  const theirs = expected("content-references",
   { pairs, quoted, spaces, numbers: [...Array(0x3000).keys(), 0xd7ff, 0xd800, 0xdfff, 0xe000, 0xfdcf, 0xfdd0, 0xfdef,
     0xfdf0, 0xfffd,
     0xfffe, 0xffff, 0x10000, 0x1fffd, 0x1fffe, 0x1ffff, 0x10fffd, 0x10fffe, 0x10ffff, 0x110000] });
@@ -353,26 +328,9 @@ out = {"named": html5, "numbered": [html.unescape(f"&#{i};") for i in data["numb
   assert.deepEqual(spaces.slice(0, 128).flatMap((c) => [escapeHTML(c), escapeHTML(c, false)]), theirs.escaped);
 });
 
-test("what the parser reports: the same as Python", { skip: noPython }, () => {
+test("what the parser reports: the same as Python", () => {
   const inputs = [...HTML_CASES, ...nonsense(3000)];
-  const theirs = python(`
-from html.parser import HTMLParser
-class P(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.seen = []
-    def handle_starttag(self, tag, attrs): self.seen.append(["start", tag, attrs])
-    def handle_startendtag(self, tag, attrs): self.seen.append(["startend", tag, attrs])
-    def handle_endtag(self, tag): self.seen.append(["end", tag])
-    def handle_data(self, data): self.seen.append(["data", data])
-def read(t):
-    p = P()
-    try:
-        p.feed(t); p.close()
-    except AssertionError:
-        return None
-    return p.seen
-out = [read(t) for t in data]`, inputs);
+  const theirs = expected("content-parser", inputs);
   inputs.forEach((input, i) => {
     if (theirs[i] === null) return;
     const seen = [];
@@ -380,35 +338,4 @@ out = [read(t) for t in data]`, inputs);
                        end: (t) => seen.push(["end", t]), data: (d) => seen.push(["data", d]) });
     assert.deepEqual(seen, theirs[i], JSON.stringify(input));
   });
-});
-
-test("every real text: the same as Python", { skip: noRealData }, (t) => {
-  // Private: only counts and ids may be shown.
-  const real = python(PYTHON + `
-db = real_db()
-row = db.execute("SELECT html_url FROM courses WHERE html_url LIKE 'https://%/courses/%' LIMIT 1").fetchone()
-base = row[0].split("/courses/")[0]
-sources = {
-  "task": "SELECT id, json_extract(raw, '$.description') FROM tasks", "page": "SELECT rowid, body FROM pages",
-  "announcement": "SELECT id, message FROM announcements", "discussion": "SELECT id, message FROM discussions",
-  "syllabus": "SELECT course_id, syllabus FROM course_info", "quiz": "SELECT id, description FROM quizzes",
-}
-texts = [(f"{kind} {i}", body) for kind, sql in sources.items() for i, body in db.execute(sql) if body]
-def replies(entries):
-    for e in entries or []:
-        if e.get("message"):
-            yield e["message"]
-        yield from replies(e.get("replies"))
-for i, view in db.execute("SELECT id, view FROM discussions WHERE view != ''"):
-    v = json.loads(view)
-    texts += [(f"reply in discussion {i}", m) for m in replies(v.get("view") if isinstance(v, dict) else v)]
-out = {"base": base, "texts": texts, "results": [results(b, base) for _, b in texts]}`);
-  const labels = real.texts.map(([label]) => label);
-  const mine = real.texts.map(([, body]) => results(body, real.base));
-  assert.ok(real.texts.length > 0);
-  ["clean without resolve", "clean with resolve", "text", "links"].forEach((what, k) => {
-    assert.ok(real.results.every((r) => r[k] !== "python gives an error"), what);
-    assert.deepEqual(differing(mine.map((m) => m[k]), real.results.map((r) => r[k]), labels), [], what);
-  });
-  t.diagnostic(`${labels.length} real texts, 4 results each: no differences`);
 });

@@ -1,4 +1,4 @@
-// Small Canvas REST API client: a port of canvas-downloader/canvas_api.py that uses the login the browser already has.
+// Small Canvas REST API client: it uses the login the browser already has.
 //
 // The login only ever goes to the Canvas address itself, never to the storage servers that downloads redirect to, and
 // addresses in error messages never have their query string: it can hold a key. Nothing is cached by the browser

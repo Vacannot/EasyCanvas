@@ -1,4 +1,4 @@
-// app.js: what each /api/... address answers (a port of canvas-app/app.py). The page asks through main.js.
+// app.js: what each /api/... address answers. The page asks through main.js.
 import * as aiFiles from "./ai_files.js";
 import * as aiObligation from "./ai_obligation.js";
 import * as ai from "./ai.js";

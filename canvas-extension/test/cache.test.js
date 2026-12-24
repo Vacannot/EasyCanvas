@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Cache, COURSE_TABLES, downloadVersion, isUpdated } from "../extension/backend/cache.js";
+import { Cache, downloadVersion, isUpdated } from "../extension/backend/cache.js";
 import { FileIndex } from "../extension/backend/filesearch.js";
 import { MemoryStore } from "../extension/backend/store.js";
-import { noPython, noRealData, python } from "./parity.js";
-import { loadRealData, PYTHON_CACHE, realCache } from "./realdata.js";
+import { expected } from "./expected.js";
 import { row, sampleCache, sampleCourses, sampleData } from "./sample.js";
 
 const ids = (list) => list.map((x) => x.id);
@@ -373,47 +372,6 @@ const show = (differing) => `${differing.length} differ: ${differing.slice(0, 20
 const canonical = (x) => JSON.stringify(x, (k, v) => (v && typeof v === "object" && !Array.isArray(v)
   ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
 
-// Everything the page reads, from a Python Cache, with JSON text read
-const READ_ALL = `
-def load(v): return json.loads(v) if v else v
-def task(i):
-    t = cache.task(i)
-    if t: t.update(raw=load(t["raw"]), hand_in=load(t["hand_in"]), submission_raw=load(t["submission_raw"]))
-    return t
-def quiz(i):
-    q = cache.quiz(i)
-    q["results"] = load(q["results"])
-    return q
-def discussion(i):
-    d = cache.discussion(i)
-    d["view"] = load(d["view"])
-    return d
-def file(i):
-    f = cache.file(i)
-    f["download"] = bool(f["download"])
-    return f
-def ids(table, key="id"):
-    with cache.connect() as db: return [r[0] for r in db.execute(f"SELECT {key} FROM {table} ORDER BY 1")]
-cs = ids("courses") + [-1]
-out = {"courses": cache.courses(), "tasks": cache.tasks(), "announcements": cache.announcements(),
-  "announcements500": cache.announcements(None, 500),
-    "since": cache.announcements("2026-10", 500), "groups": cache.groups(), "updatedFiles": cache.updated_files(),
-      "hidden": cache.hidden(),
-    "courseNames": sorted(cache.course_names().items()), "last_sync": cache.get_state("last_sync"),
-    "tasksOf": {c: cache.tasks(c) for c in cs}, "material": {c: cache.material(c) for c in cs},
-      "graph": {c: cache.course_graph(c) for c in cs},
-    "groupsOf": {c: cache.groups(c) for c in cs}, "syllabus": {c: cache.syllabus(c) for c in cs},
-    "titles": {c: cache.pages_with_titles(c, __import__("re").compile("a", __import__("re").I)) for c in cs},
-    "aiTasks": {c: [dict(t, raw=load(t["raw"])) for t in cache.ai_course_tasks(c)] for c in cs},
-    "task": {i: task(i) for i in ids("tasks")}, "quiz": {i: quiz(i) for i in ids("quizzes")},
-      "file": {i: file(i) for i in ids("files")},
-    "discussion": {i: discussion(i) for i in ids("discussions")},
-      "moduleItem": {i: cache.module_item(i) for i in ids("module_items")},
-    "quizForTask": {i: (cache.quiz_for_task(i) or {}).get("id") for i in ids("tasks")},
-    "findQuiz": {i: cache.find_task("quiz", i) for i in ids("quizzes")},
-      "findDiscussion": {i: cache.find_task("discussion", i) for i in ids("discussions")}}
-`;
-
 /** Compares all of it with a cache here: [how many things, which differ (as "name" or "name:id")]. */
 function compareReads(cache, theirs) {
   const each = (name, read) => Object.fromEntries(Object.keys(theirs[name]).map((id) => [id, read(Number(id))]));
@@ -450,14 +408,8 @@ function compareReads(cache, theirs) {
   return [compared, differing];
 }
 
-test("the real data reads the same as in Python", { skip: noRealData, timeout: 120_000 }, async (t) => {
-  const [compared, differing] = compareReads(await realCache(), python(PYTHON_CACHE + READ_ALL));
-  t.diagnostic(`${compared} answers compared, ${differing.length} differ`);
-  assert.ok(compared > 100);
-  assert.ok(!differing.length, show(differing));
-});
-
-test("made-up data with every odd value reads the same as in Python", { skip: noPython }, async (t) => {
+test("made-up data with every odd value reads the same as in Python", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 24, 12) }); // the saved answers have these times in them
   // names out of order, equal dates and positions, no position, capitals, letters after z and characters outside the
   // basic plane, a course without a name of yours, two finished courses
   const names = ["b", "A", "a", "Ö", "z", "Z", "\u{1d465}", "\uff21", "", "Å 1", "a b", "_"];
@@ -520,46 +472,8 @@ test("made-up data with every odd value reads the same as in Python", { skip: no
   for (const d of extras.downloads) await cache.saveDownload(d);
   for (const c of cache.courses()) times[c.id] = c.synced_at;
 
-  const theirs = python(`
-import pathlib, tempfile
-from cache import Cache, COURSE_TABLES
-folder = tempfile.TemporaryDirectory()
-cache = Cache(pathlib.Path(folder.name) / "c.sqlite3")
-asText = {"raw", "hand_in", "results", "members", "view"}
-def text(r): return {k: json.dumps(v) if k in asText and v is not None and v != "" else v for k, v in r.items()}
-cache.replace_courses([text(c) for c in data["courses"]])
-for c in data["courses"]:
-    d = data["data"][str(c["id"])]
-    cache.replace_course_data(c["id"], {t: ([text(r) for r in d[t]] if t in COURSE_TABLES else d[t]) for t in d}, 6)
-for a in data["nicknames"]: cache.set_nickname(*a)
-for a in data["hidden"]: cache.set_hidden(a[0], a[1], True)
-for a in data["mine"]: cache.set_obligation(*a)
-for a in data["zip"]: cache.save_zip_names(a[0], a[1], "v")
-for d in data["downloads"]: cache.save_download(dict(d, old_copies="[]"))
-with cache.connect() as db:
-    for i, at in data["times"].items(): db.execute("UPDATE course_sync SET synced_at = ? WHERE course_id = ?",
-      (at, int(i)))
-${READ_ALL}`, { courses, data, times, ...extras });
+  const theirs = expected("cache-reads", { courses, data, times, ...extras });
   const [compared, differing] = compareReads(cache, theirs);
   t.diagnostic(`${compared} answers compared, ${differing.length} differ`);
   assert.ok(!differing.length, show(differing));
-});
-
-test("the real data survives saving and opening again, and reading is quick", { skip: noRealData }, async (t) => {
-  const tables = loadRealData();
-  const cache = await realCache();
-  const saved = await cache.store.loadAll();
-  assert.equal(saved.coursedata.length, tables.coursedata.length);
-  assert.deepEqual(Object.keys(cache._t.coursedata.values().next().value), COURSE_TABLES);
-  const timed = (f) => {
-    f();
-    const t0 = performance.now();
-    for (let i = 0; i < 10; i++) f();
-    return (performance.now() - t0) / 10;
-  };
-  const ms = { tasks: timed(() => cache.tasks()), courses: timed(() => cache.courses()),
-               material: timed(() => cache.courses().forEach((c) => cache.material(c.id))) };
-  t.diagnostic(`tasks() ${ms.tasks.toFixed(1)} ms, courses() ${ms.courses.toFixed(1)} ms, ` +
-               `material() of all courses ${ms.material.toFixed(1)} ms`);
-  assert.ok(ms.tasks < 50);
 });

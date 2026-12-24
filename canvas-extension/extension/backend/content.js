@@ -1,4 +1,4 @@
-// Canvas HTML: make it safe to show, and find what it links to. A port of canvas-app/content.py.
+// Canvas HTML: make it safe to show, and find what it links to.
 //
 // Teachers write task descriptions, pages and announcements as HTML. Before the app shows any of it, clean()
 // rebuilds it from an allowlist: only harmless tags and attributes survive, links and pictures are checked,
