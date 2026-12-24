@@ -1,4 +1,4 @@
-// Sync: fetch the structure of your courses from Canvas into the local cache. A port of canvas-app/sync.py.
+// Sync: fetch the structure of your courses from Canvas into the local cache.
 //
 // Runs once when the app starts and whenever you press Sync. Courses are fetched a few at a time; one course failing
 // (closed to students, network hiccup) keeps its earlier rows and doesn't stop the others.
@@ -21,7 +21,7 @@ const COURSES = 3; // courses fetched at the same time: fast, but polite to Canv
 const REQUESTS = 4; // inside one course: requests at the same time
 
 // Raise this when a sync starts fetching more of each course, so finished courses get fetched once more.
-// 6 is what the Python app's version 6 fetches: everything up to files linked from texts.
+// 6: everything up to files linked from texts.
 export const SYNC_VERSION = 6;
 
 const HOUR = 3600 * 1000;

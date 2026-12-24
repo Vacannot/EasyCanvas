@@ -1,4 +1,4 @@
-// A tiny AI service on 127.0.0.1 that records what it's sent (FakeAI of canvas-app/test_app.py): OpenAI's chat
+// A tiny AI service on 127.0.0.1 that records what it's sent (FakeAI of the Python app's test_app.py): OpenAI's chat
 // completions and model list, and Anthropic's Messages API.
 //
 //   const ai = await startFakeAI();

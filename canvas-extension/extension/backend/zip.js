@@ -213,7 +213,7 @@ export function openZip(bytes) {
 const PIECE = 4 * 1024 * 1024; // checking this much takes a few ms, so the page stays responsive in between
 
 /** The same for a Blob, with an async read(). blob(index, maxBytes) gives a file as a Blob: one that's stored as it is
- *  (as in canvas-app/export.py) is copied and checked in pieces, so it's never in memory as a whole. */
+ *  (as in an export from the earlier app) is copied and checked in pieces, so it's never in memory as a whole. */
 export async function openZipBlob(blob) {
   const part = async (from, to) => new Uint8Array(await blob.slice(from, Math.max(from, to)).arrayBuffer());
   const place = findDirectory(await part(Math.max(0, blob.size - TAIL), blob.size), blob.size);

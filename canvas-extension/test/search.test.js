@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { fold, searchQuery, SearchIndex } from "../extension/backend/search.js";
-import { noPython, noRealData, python } from "./parity.js";
-import { PYTHON_CACHE, realCache } from "./realdata.js";
+import { expected } from "./expected.js";
 import { sampleCache, sampleData } from "./sample.js";
 
 const refs = (hits) => hits.map((h) => h.ref);
@@ -104,24 +103,7 @@ test("one unreadable course doesn't stop the others", (t) => {
   assert.equal(index.query("word").length, 1);
 });
 
-// ---------- next to FTS5 ----------
-const FTS = `
-import sqlite3
-from cache import search_query
-db = sqlite3.connect(":memory:")
-db.execute("CREATE VIRTUAL TABLE s USING fts5(title, body, place, tokenize = 'unicode61 remove_diacritics 2')")
-db.executemany("INSERT INTO s (rowid, title, body, place) VALUES (?, ?, ?, ?)",
-  [(i, *d) for i, d in enumerate(data["docs"])])
-out = []
-for q in data["queries"]:
-    fts = search_query(q)
-    out.append([list(r) for r in db.execute("""
-        SELECT rowid, highlight(s, 0, char(2), char(3)), snippet(s, 1, char(2), char(3), '…', 14),
-               snippet(s, 2, char(2), char(3), '…', 10), -bm25(s, 10.0, 1.0, 3.0) AS score
-        FROM s WHERE s MATCH ? ORDER BY score DESC, rowid""", (fts,))] if fts else [])
-`;
-
-test("hits, order, marks and snippets are FTS5's", { skip: noPython }, (t) => {
+test("hits, order, marks and snippets are FTS5's", (t) => {
   let seed = 3;
   const random = (n) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return Math.floor(seed / 2 ** 31 * n); };
   const words = ["lab", "Labb", "läb", "la\u0308bb", "övning", "a", "ab", "b", "A_b", "dugga_1", "x2", "ﬁn", "1",
@@ -135,7 +117,7 @@ test("hits, order, marks and snippets are FTS5's", { skip: noPython }, (t) => {
     "a_", "naive 12"];
   const index = new SearchIndex();
   index.setCourse(1, docs.map(([title, body, place], i) => doc(i, title, body, place)));
-  const theirs = python(FTS, { docs, queries });
+  const theirs = expected("search", { docs, queries });
   let hits = 0;
   queries.forEach((q, i) => {
     const mine = index.query(q, { limit: 1000 });
@@ -151,69 +133,4 @@ test("hits, order, marks and snippets are FTS5's", { skip: noPython }, (t) => {
       `marks of ${q} in ${h.ref}`);
   });
   t.diagnostic(`${queries.length} searches, ${hits} hits compared`);
-});
-
-test("the real data: the same hits as in Python, quickly", { skip: noRealData, timeout: 300_000 }, async (t) => {
-  // words and beginnings of words taken evenly from the data itself, alone and two together
-  const theirs = python(PYTHON_CACHE + `
-import re
-with cache.connect() as db:
-    texts = [f"{r[0]} {r[1]} {r[2]}" for r in db.execute("SELECT title, body, place FROM search ORDER BY rowid")]
-    texts += [r[0] for r in db.execute("SELECT body FROM file_search")]
-words = sorted({w for x in texts for w in re.findall(r"\\w+", x.lower())})
-step = max(1, len(words) // 260)
-some = words[::step]
-queries = some + [w[:3] for w in some[::4]] + [w[:1] for w in some[::20]]
-for x in texts[::25]:
-    ws = re.findall(r"\\w+", x.lower())
-    if len(ws) > 3: queries.append(ws[0] + " " + ws[len(ws) // 2][:4])
-out = [[q, [[h["kind"], h["course_id"], h["ref"], h["title"], h["snippet"], h["place"],
-  h["finished"]] for h in cache.search(q, None, 100000)]] for q in queries]
-`);
-  const cache = await realCache();
-  let longest = 0, total = 0;
-  const step = cache.index.step.bind(cache.index);
-  cache.index.step = (ms) => {
-    const t0 = performance.now();
-    const more = step(ms);
-    const took = performance.now() - t0;
-    longest = Math.max(longest, took);
-    total += took;
-    return more;
-  };
-  await cache.warmUpSearch();
-  t.diagnostic(`indexing: ${total.toFixed(0)} ms in all, the longest slice ${longest.toFixed(0)} ms`);
-  const slices = longest;
-
-  const times = [];
-  const key = (h) => h.slice(0, 3).join("|");
-  // SQLite's list of characters is from before some emoji, which it takes for words: snippets with them may be cut
-  // elsewhere
-  const emoji = new Set([...cache.index.docs.rows].filter((r) =>
-    /\p{Extended_Pictographic}/u.test(r.title.text + r.body.text + r.place.text))
-    .map((r) => key([r.kind, r.course_id, r.ref])));
-  let hits = 0, marks = 0, withEmoji = 0;
-  const bad = [];
-  theirs.forEach(([q, want], i) => {
-    const t0 = performance.now();
-    cache.search(q);
-    times.push(performance.now() - t0);
-    // all of them: where a list is cut off depends on hits that rank the same
-    const found = cache.search(q, null, 100000);
-    const mine = found.map((h) => [h.kind, h.course_id, h.ref, h.title, h.snippet, h.place, h.finished]);
-    const a = new Map(mine.map((h) => [key(h), h])), b = new Map(want.map((h) => [key(h), h]));
-    hits += b.size;
-    if (a.size !== b.size || [...a.keys()].some((k) => !b.has(k))) bad.push(i);
-    for (const [k, h] of a) if (b.has(k) &&
-      JSON.stringify(h) !== JSON.stringify(b.get(k))) { if (emoji.has(k)) withEmoji++; else marks++; }
-  });
-  times.sort((x, y) => x - y);
-  t.diagnostic(`${theirs.length} searches, ${hits} hits in Python; ${bad.length} searches with another set of hits; ` +
-               `${marks} hits with other marks or snippets, and ${withEmoji} in texts with emoji`);
-  t.diagnostic(`a search takes ${times[times.length >> 1].toFixed(1)} ms (median), ` +
-               `${times.at(-1).toFixed(1)} ms at most`);
-  assert.deepEqual(bad, [], "searches (by number) whose hits differ");
-  assert.equal(marks, 0);
-  assert.ok(times[times.length >> 1] < 30, "quick enough");
-  assert.ok(slices < 100, "indexing doesn't hold up the page");
 });

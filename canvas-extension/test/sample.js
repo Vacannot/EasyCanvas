@@ -4,7 +4,7 @@
 //   const data = sampleData(); data.tasks.push(row("tasks", { id: 20, name: "Hand-in 2" }));
 //   await cache.replaceCourseData(1, data, 1);
 //
-// The same course as canvas_data() in canvas-app/test_app.py, after a sync.
+// The same course as canvas_data() in the Python app's test_app.py, after a sync.
 import { Cache } from "../extension/backend/cache.js";
 import { MemoryStore } from "../extension/backend/store.js";
 

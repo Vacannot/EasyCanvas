@@ -1,5 +1,4 @@
-// AI help for one course: which tasks are required, optional or a bonus, going by what the course says (a port of
-// canvas-app/ai_obligation.py).
+// AI help for one course: which tasks are required, optional or a bonus, going by what the course says.
 //
 // The rules in obligation.js only see names. What really counts is usually written in the syllabus or the course PM:
 // "nio obligatoriska inlämningsuppgifter, en frivillig dugga", "duggorna är inte obligatoriska men kan ge upp till

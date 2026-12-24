@@ -1,4 +1,4 @@
-// files.js: downloads, old copies, pictures. Ported from FileTests in canvas-app/test_app.py. Left out:
+// files.js: downloads, old copies, pictures. Ported from FileTests in the Python app's test_app.py. Left out:
 // test_names_stay_inside_the_data_folder, test_delete_never_leaves_the_data_folder (there are no paths here) and
 // test_show_in_folder_per_system (the page does it with the browser's downloads API). test_is_updated is in
 // cache.test.js.
@@ -13,7 +13,7 @@ import { FileIndex } from "../extension/backend/filesearch.js";
 import { MemoryStore } from "../extension/backend/store.js";
 import { BASE, fakeApi } from "./fakeapi.js";
 import { makePdf, makeZip, startFakeCanvas } from "./fakecanvas.js";
-import { differing, noPython, noRealData, python } from "./parity.js";
+import { expected } from "./expected.js";
 import { SAMPLE_VERSION, sampleCache, sampleData } from "./sample.js";
 
 const V1 = `${BASE}/files/701/download?verifier=V1`, V2 = `${BASE}/files/701/download?verifier=V2`;
@@ -494,22 +494,13 @@ const NAMES = ["a.pdf", "A.PDF", "x.docx", "x.pptx", "x.xlsx", "x.doc", "x.zip",
   "noext", ".pdf", "..pdf", "a.", "dir.pdf/file", "x.py ", "å.txt", "x.kt", "x.log", "x.webp", "x.ipynb", "x.vhdl",
     "a b.c"];
 
-test("viewKind and sniffPicture are Python's", { skip: noPython }, () => {
+test("viewKind and sniffPicture are Python's", () => {
   const heads = ["\x89PNG\r\n\x1a\nabc", "\x89PNG", "\xff\xd8\xff\xe0", "\xff\xd8", "GIF87a", "GIF89a..", "GIF88a",
     "RIFF1234WEBPVP8", "RIFF1234WAVE", "BM", "B", "",
     "<svg xmlns=''>", "\xef\xbb\xbf \r\n\t<SVG>", "<?xml version='1.0'?><svg>", "<?xml version='1.0'?><html>",
       "<!-- x --><svg>", "\x0b<svg>", "<html><svg>", " BM"];
-  const [kinds, types] = python(`
-import base64, settings, files
-out = [[files.view_kind(n) for n in data[0]], [files.sniff_picture(base64.b64decode(h)) for h in data[1]]]`,
+  const [kinds, types] = expected("files-kinds",
     [NAMES, heads.map((h) => Buffer.from(h, "latin1").toString("base64"))]);
   assert.deepEqual(NAMES.map(viewKind), kinds);
   assert.deepEqual(heads.map((h) => sniffPicture(latin1(h))), types);
-});
-
-test("viewKind on the real files' names", { skip: noRealData }, () => {
-  const theirs = python(`
-import settings, files
-out = [[r[0], r[1], files.view_kind(r[1])] for r in real_db().execute("SELECT id, name FROM files ORDER BY id")]`);
-  assert.deepEqual(differing(theirs.map((r) => viewKind(r[1])), theirs.map((r) => r[2]), theirs.map((r) => r[0])), []);
 });

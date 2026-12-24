@@ -1,6 +1,6 @@
 // The local cache: the structure of your courses, so the app never waits for Canvas.
 //
-// Everything is in memory as plain rows (the Python app's tables and columns) and in the store (store.js). Reads are
+// Everything is in memory as plain rows (DESIGN.md, Data model) and in the store (store.js). Reads are
 // answered from memory, as copies. Writes are saved first and then shown, one at a time and all or nothing, so the app
 // always shows a complete earlier state or a complete new one, never half of each.
 import * as changes from "./changes.js";

@@ -8,20 +8,16 @@
 *.key
 .canvas_token
 
-# local data: the app's cache and downloaded files
+# private data of the earlier Python app, which may still be on this computer
+canvas-app/
+.install.json
 data/
 *.sqlite3
 *.log
 
-# Python: installed packages and build output
-__pycache__/
-*.pyc
-.venv/
-venv/
+# build output
 build/
 dist/
-*.egg-info/
-.pytest_cache/
 node_modules/
 
 # editor and OS files
@@ -31,10 +27,3 @@ Thumbs.db
 .DS_Store
 .claude/settings.local.json
 .claude/worktrees/
-canvas-app/data-fresh/
-
-# written by the app when it updates itself from GitHub
-.installed-version
-.installed-files
-*.updating
-.install.json

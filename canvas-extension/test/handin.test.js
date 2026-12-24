@@ -1,4 +1,4 @@
-// handin.js: handing in. Ported from HandInTests in canvas-app/test_app.py. Left out: test_upload_never_sends_the_token
+// handin.js: handing in. Ported from HandInTests in the Python app's test_app.py. Left out: test_upload_never_sends_the_token
 // (canvas.js's; checked here over HTTP too) and test_file_route (app.js's).
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -7,7 +7,7 @@ import { CanvasError, HandInError, SignInError } from "../extension/backend/erro
 import { HandIn, KEEP_FOR, MAX_FILE, textToHtml } from "../extension/backend/handin.js";
 import { BASE, canvasData, FakeApi, signIn } from "./fakeapi.js";
 import { startFakeCanvas } from "./fakecanvas.js";
-import { differing, noPython, noRealData, python } from "./parity.js";
+import { expected } from "./expected.js";
 import { sampleCache } from "./sample.js";
 
 const PATH = "courses/1/assignments/11";
@@ -370,13 +370,7 @@ test("over HTTP: every way an upload is answered, lost answers, signed out", asy
 
 // ---------- the same as Python ----------
 const NOW = Date.UTC(2026, 11, 19, 12);
-const DESCRIBE = `
-import settings, handin
-from datetime import datetime, timezone
-now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc)
-`;
-
-test("options, text and file names are Python's", { skip: noPython }, async (t) => {
+test("options, text and file names are Python's", async (t) => {
   const { h } = await setup(t);
   const assignments = [{}, { submission_types: ["online_upload", "online_url", "online_text_entry", "media_recording"],
     allowed_attempts: -1 },
@@ -392,17 +386,7 @@ test("options, text and file names are Python's", { skip: noPython }, async (t) 
     "\ufeffx\n\ufeff\ny", "a\n\x1c\nb"];
   const names = ["a.pdf", "C:\\x\\b.pdf", "../c.pdf", "ab:c?.txt", " d ", "", "/", "x\ty.pdf", "å".repeat(250),
     "😀".repeat(210), "..", 'q".pdf'];
-  const theirs = python(`${DESCRIBE}
-import io, pathlib, tempfile
-class Cache:
-    def task(self, id): return {"id": id}
-h = handin.HandIn(Cache(), None, pathlib.Path(tempfile.mkdtemp(dir=".")))
-def name(n):
-    try:
-        return h.add_file(1, n, io.BytesIO(b"x"), 1)["name"]
-    except OSError:
-        return None  # not a name for this disk
-out = [[handin.HandIn.describe(a, now) for a in data[0]], [handin.text_to_html(x) for x in data[1]], [name(n) for n in data[2]]]`,
+  const theirs = expected("handin",
     [assignments, texts, names]);
   assert.deepEqual(assignments.map((a) => HandIn.describe(a, NOW)), theirs[0]);
   assert.deepEqual(texts.map(textToHtml), theirs[1]);
@@ -410,12 +394,4 @@ out = [[handin.HandIn.describe(a, now) for a in data[0]], [handin.text_to_html(x
   const compared = theirs[2].map((n, i) => [n, mine[i]]).filter(([n]) => n !== null);
   assert.ok(compared.length >= 8);
   for (const [python, js] of compared) assert.equal(js, python);
-});
-
-test("the options of the real assignments", { skip: noRealData }, () => {
-  const [ids, raws, theirs] = python(`${DESCRIBE}
-rows = [(r[0], json.loads(r[1])) for r in real_db().execute("SELECT id, raw FROM tasks ORDER BY id")]
-out = [[r[0] for r in rows], [r[1] for r in rows], [handin.HandIn.describe(r[1], now) for r in rows]]`);
-  assert.ok(ids.length);
-  assert.deepEqual(differing(raws.map((a) => HandIn.describe(a, NOW)), theirs, ids), []);
 });

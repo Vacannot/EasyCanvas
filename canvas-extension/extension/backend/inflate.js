@@ -1,7 +1,7 @@
 // Unpacks deflate data (RFC 1951) and zlib streams (RFC 1950), synchronously. The browser's own
 // DecompressionStream is async only, and gives nothing at all for a stream that's cut off, which real PDFs have.
 //
-// What counts as damaged is what zlib counts as damaged, because pdftext.js has to answer as the Python app does.
+// What counts as damaged is what zlib counts as damaged, so pdftext.js reads as much of a broken PDF as other readers do.
 
 const LITERAL = 1 << 10, END = 1 << 11, INVALID = 1 << 9;
 const LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,

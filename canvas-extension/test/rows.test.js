@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as rows from "../extension/backend/rows.js";
-import { differing, noPython, noRealData, python } from "./parity.js";
+import { expected } from "./expected.js";
 
 const BASE = "https://canvas.example";
 const NOW = Date.UTC(2026, 11, 18);
@@ -87,25 +87,10 @@ test("folders and members may be Maps or objects", () => {
   assert.deepEqual(rows.groupRows(1, groups, [], new Map([[71, ["Bo"]]]))[0].members, ["Bo"]);
 });
 
-// ---------- the same as Python ----------
-const PYTHON = `
-import json, rows
-JSON_COLUMNS = ("raw", "hand_in", "results", "members")  # the values themselves in the extension
-def plain(r):
-    return {k: json.loads(v) if k in JSON_COLUMNS and isinstance(v, str) else v for k, v in r.items()}
-def all_plain(rs):
-    return [plain(r) for r in rs]
-def ids(d):
-    return {int(k): v for k, v in d.items()}
-def tasks(ts):
-    return [[bool(rows.is_task(a)), plain(rows.task_row(1, a, i))] for i, a in enumerate(ts)]
-def courses(cs):
-    return [plain(rows.course_row(c, i % 2, b)) for i, c in enumerate(cs) for b in ("", "https://canvas.example")]
-`;
 const taskResults = (ts) => ts.map((a, i) => [rows.isTask(a), rows.taskRow(1, a, i)]);
 const courseResults = (cs) => cs.flatMap((c, i) => ["", BASE].map((b) => rows.courseRow(c, i % 2, b)));
 
-test("every kind of row: the same as Python", { skip: noPython }, () => {
+test("every kind of row: the same as Python", () => {
   const data = {
     tasks: TASKS,
     courses: [
@@ -162,29 +147,7 @@ test("every kind of row: the same as Python", { skip: noPython }, () => {
               "2026-10-19T23:60:00",
             "2026-10-19 10:00:00", "x", "", "T", "2026-1-1", "20", "2026-10-19Tab:cd:ef"],
   };
-  const theirs = python(PYTHON + `
-from datetime import datetime, timezone
-now = datetime(2026, 12, 18, tzinfo=timezone.utc)
-epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
-def ms(d):
-    return None if d is None else round((d - epoch).total_seconds() * 1000)
-folders, members = {902: "Lectures", 1: ""}, {71: ["Bo", "Ada"], 80: ["Me"]}
-out = {
-  "tasks": tasks(data["tasks"]), "courses": courses(data["courses"]),
-  "finished": [rows.is_finished(c, now) for c in data["courses"]],
-  "modules": [all_plain(x) for x in rows.module_rows(1, data["modules"])],
-  "pages": [rows.page_row(1, p) for p in data["pages"]],
-  "files": [rows.file_row(1, f, folders, 5.5) for f in data["files"]],
-  "quizzes": [plain(rows.quiz_row(1, q, i)) for i, q in enumerate(data["quizzes"])],
-  "submissions": [plain(rows.submission_row(1, s)) for s in data["submissions"]],
-  "discussions": [rows.discussion_row(1, d) for d in data["discussions"]],
-  "announcements": [rows.announcement_row(1, a) for a in data["announcements"]],
-  "groups": [all_plain(rows.group_rows(1, g, m, members)) for g, m in
-             ((data["groups"], data["mine"]), (None, data["mine"]), (data["groups"], None))],
-  "links": rows.link_rows(1, "task", 5, data["links"], "https://canvas.example"),
-  "dates": [ms(rows._when(d)) for d in data["dates"]],
-  "constants": [rows.EXCERPT_CHARS, rows.FINISHED_AFTER.total_seconds() * 1000, list(rows.JOINABLE), rows.FILE_COLUMNS],
-}`, data);
+  const theirs = expected("rows", data);
   const folders = { 902: "Lectures", 1: "" }, members = { 71: ["Bo", "Ada"], 80: ["Me"] };
   const mine = {
     tasks: taskResults(data.tasks), courses: courseResults(data.courses),
@@ -203,26 +166,4 @@ out = {
     constants: [rows.EXCERPT_CHARS, rows.FINISHED_AFTER, rows.JOINABLE, rows.FILE_COLUMNS],
   };
   for (const part of Object.keys(theirs)) assert.deepEqual(mine[part], theirs[part], part);
-});
-
-test("real tasks, courses and announcements: the same as Python", { skip: noRealData }, (t) => {
-  // Private: only counts and ids may be shown.
-  const real = python(PYTHON + `
-from datetime import datetime, timezone
-now = datetime(2026, 12, 18, tzinfo=timezone.utc)
-db = real_db()
-load = lambda sql: [json.loads(r[0]) for r in db.execute(sql) if r[0]]
-ts, cs = load("SELECT raw FROM tasks"), load("SELECT raw FROM courses")
-anns = [dict(r) for r in db.execute("SELECT id, title, posted_at, author AS user_name, message, html_url "
-                                     "FROM announcements")]
-out = {"tasks": ts, "courses": cs, "anns": anns, "task_rows": tasks(ts), "course_rows": courses(cs),
-       "finished": [rows.is_finished(c, now) for c in cs], "ann_rows": [rows.announcement_row(1, a) for a in anns]}`);
-  const twice = real.courses.flatMap((c) => [c.id, c.id]);
-  assert.deepEqual(differing(taskResults(real.tasks), real.task_rows, real.tasks.map((a) => a.id)), []);
-  assert.deepEqual(differing(courseResults(real.courses), real.course_rows, twice), []);
-  assert.deepEqual(differing(real.courses.map((c) => rows.isFinished(c, NOW)), real.finished), []);
-  assert.deepEqual(differing(real.anns.map((a) => rows.announcementRow(1, a)), real.ann_rows, real.anns.map((a) =>
-    a.id)), []);
-  t.diagnostic(
-    `${real.tasks.length} tasks, ${real.courses.length} courses, ${real.anns.length} announcements: no differences`);
 });

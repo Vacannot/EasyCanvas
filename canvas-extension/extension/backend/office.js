@@ -196,7 +196,7 @@ function word(bytes) {
 }
 
 // ---------- PowerPoint ----------
-/** "2.4em": Python writes whole numbers as 6.0, and the tests compare the two. */
+/** "2.4em": whole numbers as 6.0, as in the saved answers the tests compare with. */
 function em(level) {
   const n = level * 1.2;
   return Number.isInteger(n) ? n.toFixed(1) : String(n);

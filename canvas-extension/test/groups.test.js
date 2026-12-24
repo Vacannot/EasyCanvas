@@ -1,5 +1,5 @@
 // groups.js: joining and leaving, the people list. Ported from test_groups, test_join_and_leave_group, test_people and
-// test_no_other_code_sends_changes in canvas-app/test_app.py; what the routes check (confirm: true) is app.js's.
+// test_no_other_code_sends_changes in the Python app's test_app.py; what the routes check (confirm: true) is app.js's.
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -8,7 +8,7 @@ import { CanvasError, GroupError, SignInError } from "../extension/backend/error
 import { Groups } from "../extension/backend/groups.js";
 import { fakeApi, signIn } from "./fakeapi.js";
 import { startFakeCanvas } from "./fakecanvas.js";
-import { noPython, python } from "./parity.js";
+import { expected } from "./expected.js";
 import { sampleCache } from "./sample.js";
 
 async function setup(api = fakeApi()) {
@@ -107,7 +107,7 @@ test("people", async () => {
   assert.equal(cache.people(1)[0].length, 2, "the earlier list stays");
 });
 
-test("people's roles are Python's", { skip: noPython }, async () => {
+test("people's roles are Python's", async () => {
   const users = [
     { id: 1, name: "A", enrollments: [{ type: "TaEnrollment" }, { type: "StudentEnrollment", course_id: 1 },
       { type: "StudentEnrollment" }] },
@@ -117,15 +117,7 @@ test("people's roles are Python's", { skip: noPython }, async () => {
     { id: 4, name: "D", sortable_name: "D, d" }, { id: 5, name: null,
       enrollments: [{ role: "Övrig" }, { role: "Zeta" }] },
   ];
-  const theirs = python(`
-import json, settings, groups
-class Cache:
-    def replace_people(self, course_id, rows): self.rows = rows
-class Api:
-    def get_all(self, path, params): return data
-cache = Cache()
-groups.Groups(cache, Api).fetch_people(1)
-out = [dict(r, roles=json.loads(r["roles"])) for r in cache.rows]`, users);
+  const theirs = expected("people-roles", users);
   let mine;
   const api = { getAll: async () => users };
   await new Groups({ replacePeople: async (id, rows) => { mine = rows; } }, () => api).fetchPeople(1);

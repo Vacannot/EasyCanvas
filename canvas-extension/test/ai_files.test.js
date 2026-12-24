@@ -1,4 +1,4 @@
-// backend/ai_files.js: AICourseTests and the course parts of AIReviewTests of canvas-app/test_app.py. All of them are
+// backend/ai_files.js: AICourseTests and the course parts of AIReviewTests of the Python app's test_app.py. All of them are
 // here; what only looked at the Python source (no use of the token) has no counterpart.
 import assert from "node:assert/strict";
 import { after, beforeEach, test } from "node:test";
@@ -6,8 +6,7 @@ import * as aiFiles from "../extension/backend/ai_files.js";
 import { CanvasError } from "../extension/backend/errors.js";
 import { KEY, aiApp, startFakeAI } from "./fakeai.js";
 import { makePdf, makeZip } from "./fakecanvas.js";
-import { differing, noPython, noRealData, python, seeded } from "./parity.js";
-import { PYTHON_CACHE, realCache } from "./realdata.js";
+import { expected, seeded } from "./expected.js";
 import { SAMPLE_VERSION, sampleData } from "./sample.js";
 
 const fake = await startFakeAI();
@@ -361,14 +360,7 @@ test("everything forgotten during a run", async () => {
 // ---------- the same as Python ----------
 /** Prompts as plain lists, for comparing. */
 const plain = (prompts) => prompts.map(([p, t, f]) => [p, [...t], [...f]]);
-const BUILD = `
-import ai_files
-def build(name, graph, tasks, more, texts):
-    return [[p, [list(x) for x in t.items()], [list(x) for x in f.items()]]
-            for p, t, f in ai_files.build_prompts(name, graph, tasks, more, texts)]
-`;
-
-test("questions, notes and links are Python's", { skip: noPython }, async () => {
+test("questions, notes and links are Python's", async () => {
   const random = seeded(4), pick = (list) => list[Math.floor(random() * list.length)], int = (n) => Math.floor(random() * n);
   const names = ["Lab 2", "lab 2", "Övning", "övning", "Zebra.zip", "a\nb", "😀.pdf", "\uffee", "x".repeat(200)];
   const jobs = Array.from({ length: 80 }, () => {
@@ -386,15 +378,7 @@ test("questions, notes and links are Python's", { skip: noPython }, async () => 
   const reply = JSON.stringify([{ task: " t1", file: "f1", score: "9", reason: " a  b " }, { task: "t1", file: "f1", score: 3 },
     { task: "t2", file: "f1", score: null }, { task: "t9", file: "f1", score: 1 }, { task: "t2", file: "f2", score: 99, reason: "å".repeat(300) }]);
   const base = "https://ai.example:8443/v1";
-  const theirs = python(`${BUILD}
-import ai, settings
-out = {"prompts": [build(n, g, t, m, dict(map(tuple, x))) for n, g, t, m, x in data["jobs"]], "system": ai_files.SYSTEM,
-       "links": ai_files.parse_links(data["reply"], {"t1": 1, "t2": 2}, {"f1": 11, "f2": 12})}
-ai._write_json(settings.AI_CONFIG_FILE, {"provider": "custom", "base_url": data["base"]})
-out["notes"] = [ai_files.privacy_note(m, f) for m in (False, True) for f in (False, True)]
-ai_files.agree(7, True)
-out["agreed"] = ai_files._config()["course_agreed"]
-`, { jobs, reply, base });
+  const theirs = expected("ai-files", { jobs, reply, base });
   const mine = jobs.map(([n, g, t, m, x]) => plain(aiFiles.buildPrompts(n, g, t, m, new Map(x))));
   assert.ok(mine.filter((p) => p.length > 1).length > 10, "some in several parts");
   mine.forEach((p, i) => assert.deepEqual(p, theirs.prompts[i]));
@@ -408,59 +392,4 @@ out["agreed"] = ai_files._config()["course_agreed"]
   await aiFiles.setOptedIn(cache, 1, true);
   await post("/api/ai/course/run", { course_id: 1, more: true, agree: true }); // (no such service: only the agreement counts)
   assert.deepEqual(cache.getState("ai_config").course_agreed, ["ai.example:8443|1|descriptions|v2"]);
-});
-
-test("the same questions for the real courses", { skip: noRealData, timeout: 300_000 }, async () => {
-  const cache = await realCache();
-  const ids = cache.courses().map((c) => c.id);
-  await cache.setState("ai_config", { provider: "custom", base_url: "https://ai.example/v1", model: "m", courses: ids, read_files: ids });
-  const theirs = python(`${PYTHON_CACHE}${BUILD}
-import ai, app, files, os, pathlib, settings, types, relevance
-ai._write_json(settings.AI_CONFIG_FILE, {"provider": "custom", "base_url": "https://ai.example/v1", "courses": data, "read_files": data})
-real = files.Files(cache, None, pathlib.Path(app.__file__).parent / "data")
-names = {c["id"]: c["name"] for c in cache.courses()}
-out = {"courses": [], "texts": {}, "rank": []}
-for cid in data:
-    tasks = cache.ai_course_tasks(cid)
-    for t in tasks:
-        t["description"] = json.loads(t.pop("raw") or "{}").get("description") or ""
-    texts = ai_files.file_texts(cache, real.local_path, cid)
-    out["texts"].update({f"{i}|600": t for i, t in texts.items()})
-    out["texts"].update({f"{i}|800": t for i, t in ai_files.file_texts(cache, real.local_path, cid, 800).items()})
-    graph = cache.course_graph(cid)
-    out["courses"].append([build(names[cid], graph, tasks, more, texts) for more in (False, True)])
-me = types.SimpleNamespace(cache=cache, files=real)
-for t in cache.tasks():
-    task = dict(cache.task(t["id"]))
-    p, ids = ai.build_prompt(task, "", app.App._ai_candidates(me, task))
-    material = relevance.suggest(task, cache.course_graph(t["course_id"]))
-    ai_files.add_to_material(cache, task, material, cache.downloads())
-    out["rank"].append([t["id"], p, [[c["type"], c.get("id", c.get("url")), c["score"], c.get("ai_link")]
-                                     for g in ("main", "maybe", "ai") for c in material[g]]])
-`, ids);
-  const files = { text: async (id, limit) => theirs.texts[`${id}|${limit}`] || "" };
-  const mine = [];
-  for (const id of ids) {
-    const texts = await aiFiles.fileTexts(cache, files, id);
-    const { name } = cache.courses().find((c) => c.id === id);
-    const tasks = cache.aiCourseTasks(id).map((t) => ({ ...t, description: t.raw?.description }));
-    mine.push([false, true].map((more) => plain(aiFiles.buildPrompts(name, cache.courseGraph(id), tasks, more, texts))));
-  }
-  assert.deepEqual(differing(mine, theirs.courses, ids), [], "courses whose questions differ (ids)");
-
-  const { App } = await import("../extension/backend/app.js");
-  const { buildPrompt } = await import("../extension/backend/ai.js");
-  const { suggest } = await import("../extension/backend/relevance.js");
-  const app = new App({ cache, files, syncer: {}, quizzes: {} });
-  const ranks = [];
-  for (const { id, course_id: courseId } of cache.tasks()) {
-    const task = cache.task(id), material = suggest(task, cache.courseGraph(courseId));
-    aiFiles.addToMaterial(cache, task, material, cache.downloads());
-    ranks.push([id, buildPrompt(task, "", await app.aiCandidates(task))[0],
-      ["main", "maybe", "ai"].flatMap((g) => material[g].map((c) => [c.type, c.id ?? c.url, c.score, c.ai_link ?? null]))]);
-  }
-  const taskIds = ranks.map(([id]) => id);
-  assert.deepEqual(differing(ranks, theirs.rank, taskIds), [], "tasks whose ranking question or material differs (ids)");
-  console.log(`real data: ${ids.length} courses, ${mine.flat(2).length} questions, ${ranks.length} tasks, ` +
-    `${Object.keys(theirs.texts).length} file texts`);
 });

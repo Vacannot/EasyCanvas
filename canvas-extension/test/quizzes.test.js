@@ -1,4 +1,4 @@
-// quizzes.js: taking a quiz. Ported from QuizTests in canvas-app/test_app.py (the routes of test_api_needs_confirmation
+// quizzes.js: taking a quiz. Ported from QuizTests in the Python app's test_app.py (the routes of test_api_needs_confirmation
 // are
 // app.js's; that only `true` itself confirms is checked here).
 import assert from "node:assert/strict";
@@ -9,7 +9,7 @@ import { CanvasError, QuizError, SignInError } from "../extension/backend/errors
 import { checkAnswer, fromSubmissionData, Quizzes, whyNotHere } from "../extension/backend/quizzes.js";
 import { BASE, canvasData, FakeApi, signIn } from "./fakeapi.js";
 import { QUIZ_QUESTIONS, QUIZ_TOKEN, startFakeCanvas } from "./fakecanvas.js";
-import { noPython, python } from "./parity.js";
+import { expected } from "./expected.js";
 import { sampleCache } from "./sample.js";
 
 /** FakeQuizCanvas of test_app.py: quizzes 41 (all questions at once) and 42 (one question at a time). */
@@ -359,7 +359,7 @@ test("over HTTP, with the browser's login", async (t) => {
 });
 
 // ---------- the same as Python ----------
-test("questions, reasons and answers are Python's", { skip: noPython }, async () => {
+test("questions, reasons and answers are Python's", async () => {
   const quizList = [{}, { locked_for_user: true }, { locked_for_user: true,
     lock_explanation: "<p>Locked until <b>May</b></p>" }, { locked_for_user: true, lock_explanation: "<br>" },
     { one_question_at_a_time: true }, { require_lockdown_browser: true },
@@ -388,16 +388,7 @@ test("questions, reasons and answers are Python's", { skip: noPython }, async ()
     { a: null }, { a: [1] }, [{ answer_id: 1, match_id: 2 }],
     [{ answer_id: 1 }], [{ answer_id: 1, match_id: 2, x: 3 }], [{ answer_id: 1, match_id: "2" }],
       [{ answer_id: 1, match_id: 2 }, 5], "x".repeat(16384), "x".repeat(16385), "å".repeat(8193), Array(101).fill(1)];
-  const theirs = python(`
-import settings, quizzes
-q = quizzes.Quizzes(None, None, lambda html: "<" + html + ">")
-def check(a):
-    try:
-        return ["ok", quizzes._check_answer(a)]
-    except quizzes.QuizError as e:
-        return ["no", str(e)]
-out = [[quizzes.why_not_here(x) for x in data[0]], [q._question(x) for x in data[1]],
-       [[quizzes._from_submission_data({"type": k}, d) for d in data[3]] for k in data[2]], [check(a) for a in data[4]]]`,
+  const theirs = expected("quizzes",
     [quizList, questions, kinds, given, answers]);
   const quizzes = new Quizzes(null, null);
   quizzes.clean = (html) => `<${html}>`;

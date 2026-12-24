@@ -1,5 +1,4 @@
-// Which files and pages belong to a task: rules, strongest first, each with a reason you can read. A port of
-// canvas-app/relevance.py.
+// Which files and pages belong to a task: rules, strongest first, each with a reason you can read.
 //
 // 1. linked from the task's description
 // 2. linked from a page the task links to (one step away)

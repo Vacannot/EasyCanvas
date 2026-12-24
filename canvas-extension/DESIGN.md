@@ -1,19 +1,21 @@
 # EasyCanvas as a browser extension: design
 
-The study app without Python and without tokens: one extension folder for **Firefox (main target)** and
+The study app: one extension folder for **Firefox (main target)** and
 **Chrome/Edge**. It uses the Canvas login the browser already has. Everything stays in the browser on the
-student's computer; there is no server of ours. `canvas-app/` (Python) is the reference for behaviour: each
-backend module here is a port of the Python file with the same name, and tests compare the two.
+student's computer; there is no server of ours.
+
+It was ported from a Python app that is no longer in the repo (commit `f85e602` has the last version, in `canvas-app/`): each
+backend module comes from the Python file with the same name. That's where many names below come from, and the tests still
+compare with answers saved from it.
 
 ## Rules
 
 - **Plain JavaScript. No packages, no build step, no bundled libraries.** `extension/` can be loaded as it is.
 - Everything in the root `AGENTS.md` under "Rules and decisions" still holds (tasks, sync only at start and on
   Sync, files never fetched in bulk, downloads never overwritten, read-only except groups / quizzes / hand-ins with
-  a confirmation, AI optional and opt-in per course). One rule is replaced: there is no token any more.
+  a confirmation, AI optional and opt-in per course).
 - The csrf value, file verifiers, quiz validation tokens and AI keys never reach the page, logs or error texts.
-- User-facing text: plain English, the same wording as the Python app unless it's about tokens, Python, the data
-  folder or the Recycle Bin.
+- User-facing text: plain English.
 - Comments say why, briefly, in the style of the existing code. Lines up to 120 characters.
 
 ## Layout
@@ -25,7 +27,7 @@ canvas-extension/
     manifest.json       one manifest (v3) for both browsers
     background.js       toolbar button -> opens or focuses the app's tab. Nothing else runs in the background.
     index.html  tokens.css  style.css  content.css
-    js/                 the page: classic scripts, copied from canvas-app/web/js and adapted
+    js/                 the page: classic scripts sharing one global scope
     backend/            ES modules, no DOM (they run in Node for the tests, and in the page)
   test/                 node --test (offline), plus browser tests that drive real Firefox and Chrome
 ```
@@ -33,7 +35,7 @@ canvas-extension/
 ## How it runs
 
 - The page (`index.html`) loads `backend/main.js` as a module. The page's `api(path, options)` calls
-  `backend.request(method, path, body)` in place of HTTP; paths, bodies and answers are the Python app's `/api/...`.
+  `backend.request(method, path, body)` with addresses like `/api/...`, but nothing goes over HTTP.
 - **Several tabs:** one tab is the leader (Web Lock `easycanvas-backend`) and has the backend; the others send
   their requests to it over a BroadcastChannel. When the leader closes, the next tab takes over.
 - **Storage:** IndexedDB. All rows are read into memory at start (about 6 MB for 26 courses) and queries run on
@@ -66,7 +68,7 @@ shown as it is, and it ends a sync). All extend `Error`, set `.name`.
   reports, in order: `handler.start(tag, attrs)`, `handler.startend(tag, attrs)`, `handler.end(tag)`,
   `handler.data(text)`; attrs is an array of `[name, value|null]`. Also `escapeHTML(s, quote=true)`, `unescapeHTML(s)`.
 - `content.js`: `parseLink`, `links`, `clean(body, baseUrl, resolve)`, `text(body)`.
-- `rows.js`: every function of `rows.py` (`courseRow`, `courseTotal`, `isFinished`, `isTask`, `kind`, `status`, `taskRow`,
+- `rows.js`: (`courseRow`, `courseTotal`, `isFinished`, `isTask`, `kind`, `status`, `taskRow`,
   `moduleRows`, `pageRow`, `submissionRow`, `linkRows`, `fileRow`, `quizRow`, `groupRows`, `discussionRow`,
   `announcementRow`) and its constants; `when(text)` -> ms since 1970 or null. `now` arguments are ms.
 - `obligation.js`: `LABELS`, `guess`, `decide`. `relevance.js`: `MAIN`, `suggest(task, graph, wide=false)`, `tokens` …
@@ -153,7 +155,7 @@ AI requests send `anthropic-dangerous-direct-browser-access: true` to Anthropic,
 and `async request(method, path, body)` -> `{status, body}`. Other modules export their own `GET`/`POST` maps
 (`changes`, `ai`, `ai_files`, `ai_obligation`). An exception that isn't handled becomes a 500 with
 `<ErrorName>: <message>`. Gone: `/api/setup` with a token (now `{base_url}`: checks the login), `/api/quit`,
-`/api/update*`, `/api/reveal`. New: `/api/import` (data from the Python app).
+`/api/update*`, `/api/reveal`. New: `/api/import` (data from the earlier Python app).
 Bytes for the page: `app.fileBlob("/files/<id>/view" | "/files/<id>/image?course=" | "/files/<id>/zip/<n>" | "/files/<id>/old/<n>")` -> Blob with a
 safe type (text and unknown kinds are `text/plain` / `application/octet-stream`, never HTML or SVG outside `<img>`).
 
@@ -205,11 +207,11 @@ Links to the app's own views are `/index.html#/task/1` (Python: `/#/task/1`); pi
   How `app.js`, `main.js` and `importer.js` call the modules is part of the contract.
 
 ## Tests
-- `test/*.test.js`, run with `node --test test/`. Port the matching cases of `canvas-app/test_app.py`.
-- **Parity:** where a function is pure, also run the Python original (`python`, spawned once per file with JSON on
-  stdin) on the same inputs and compare. Skip with a message if Python isn't there.
-- If `canvas-app/data/cache.sqlite3` exists, parity tests may also read it (read-only, through Python) for real
-  inputs. **Real course data must never be written into the repo, printed, or put in a failure message** (it's private
-  and the repo is public): report only counts and ids of differing rows. The same goes for files in `canvas-app/data/files`.
+- `test/*.test.js`, run with `node --test test/`.
+- **Saved answers:** `test/expected/` holds what the Python app answered for about 30 sets of made-up inputs, and
+  `expected(name, inputs)` in `test/expected.js` reads them. They belong to exactly those inputs: change the inputs (or the sample
+  data they're built from) and the test says so. They can't be made again, so when something should behave differently from now
+  on, write that case by hand and take it out of the comparison.
 - `test/e2e/app.mjs` runs the app in real browsers. `--extension <folder>` tests a copy with a fix taken out: its step must then fail.
-- Never contact the real Canvas from tests. Never write to `canvas-app/`.
+- Never contact the real Canvas from tests. **Real course data must never be written into the repo, printed, or put in a failure
+  message**: it's private and the repo is public.

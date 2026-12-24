@@ -1,4 +1,4 @@
-// AI help for one course at a time: find which task each file belongs to (a port of canvas-app/ai_files.py).
+// AI help for one course at a time: find which task each file belongs to.
 //
 // Teachers often put files in odd places: the instructions for "Inlämningsuppgift 4" in a module called "Week 2", or in
 // a folder nobody looks in. For a course the user has pointed the AI at (and only then), the user can press "Find where

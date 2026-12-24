@@ -3,7 +3,7 @@
 A fast study view of your Canvas courses, in a normal browser tab: what's due, the files and pages each task needs, search,
 grades, quizzes and hand-ins. For Firefox (the main target), Chrome and Edge.
 
-- **No token, no Python, nothing to install besides the extension.** It uses the Canvas login your browser already has.
+- **No token, nothing to install besides the extension.** It uses the Canvas login your browser already has.
 - **Everything stays in your browser**, on your computer. There is no EasyCanvas server. AI is optional and off until you
   set it up.
 - It only reads from Canvas, except when you ask it to join or leave a group, take a quiz or hand something in. It asks first.
@@ -22,7 +22,7 @@ unpacked** and pick the `extension` folder. It stays until you remove it.
 The app opens in a tab. Press **Connect**. If you aren't signed in to Canvas it gives you a link to sign in; come back
 afterwards. The first sync of all your courses takes a few minutes. After that, the toolbar button opens the app.
 
-**Used the Python app?** There: Settings → *Export for the extension*. Here: Settings → *Choose the export file*. That
+**Used the earlier Python app?** There: Settings → *Export for the extension*. Here: Settings → *Choose the export file*. That
 brings over your course names, hidden tasks, required / optional choices, quiz answers and downloaded files.
 
 ## Good to know
@@ -35,15 +35,15 @@ brings over your course names, hidden tasks, required / optional choices, quiz a
   whether to leave the app (choose *Cancel* to stay); in Firefox nothing happens.
 - Not supported: Firefox's first-party isolation (`privacy.firstparty.isolate` in `about:config`, off unless you switched it
   on). With it the app can't see your Canvas login, so it keeps saying you're not signed in. Firefox for Android: not tried yet.
-- What the Python app can do and this can't: use Claude Code, Codex or agy as the AI (an extension can't start programs),
-  and put deleted downloads in the Recycle Bin.
+- An extension can't start programs, so Claude Code, Codex and agy can't be used as the AI, and deleted downloads don't go to
+  the Recycle Bin.
 
 ## For developers
 
 No packages and no build step: `extension/` is what the browser loads. [DESIGN.md](DESIGN.md) explains how it works.
 
 ```
-node --test test/                 offline tests (with Python installed they also compare with canvas-app)
+node --test test/                 offline tests
 node test/e2e/app.mjs             the whole app in real Firefox and Chrome, against a fake Canvas on this computer
 node test/e2e/app.mjs firefox --only quiz --shots some/folder
 node tools/icons.mjs              draws the icons again

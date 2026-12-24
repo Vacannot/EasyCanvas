@@ -1,5 +1,0 @@
-# Tested with mcp 2.3.0, markdownify 1.2.4, pymupdf 2.2, striprtf 0.0.35 (Python 3.12)
-mcp>=2.3,<3
-markdownify>=1.2,<2
-pymupdf>=2.2,<3
-striprtf>=0.0.26,<1

@@ -50,8 +50,8 @@ Optional. Every student brings the AI they already have, so the app talks to sev
 - **The APIs that most services share:** OpenRouter (including its free models), OpenAI, and local
   servers such as Ollama and LM Studio.
 - **Anthropic's own API** (Claude).
-- **AI subscriptions people already pay for**, through their command-line tools: Claude Code, Codex,
-  Antigravity (`agy`). Only in the Python app: a browser extension can't start programs.
+
+Command-line tools (Claude Code, Codex, `agy`) aren't possible: a browser extension can't start programs.
 
 The work is light: ranking a short list of file names and descriptions against one task, so a small or
 free model is enough. Without AI, the rule-based suggestions still work.
@@ -60,8 +60,6 @@ free model is enough. Without AI, the rule-based suggestions still work.
 
 - A **browser extension** (decided 2026-12-23), for Firefox first, and Chrome and Edge. It opens in a normal tab, and uses the
   Canvas login the browser already has: nothing to install besides the extension, and no token.
-- Before that, a **localhost web app** with a Python backend (`canvas-app`). It keeps working, and the extension is built from it.
+- It's the only way the app is served (decided 2026-12-24). The Python app it was built from is in the git history.
 - For me and a few classmates at Chalmers. Each person uses their own Canvas login (and their own AI key), and everything
   stays on their own computer.
-- Built on the code that's already here: the downloader's Canvas client (`canvas-downloader`) and the
-  file readers and page-to-Markdown conversion in the Claude server (`canvas-mcp`). Both tools stay.

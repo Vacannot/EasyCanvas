@@ -1,11 +1,11 @@
-// The page's own rules (a port of PageTests in canvas-app/test_app.py), and what the extension may contain
+// The page's own rules (a port of PageTests in the Python app's test_app.py), and what the extension may contain
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
 const root = new URL("../extension/", import.meta.url);
-const read = (p) => readFileSync(new URL(p, root), "utf8");
+const read = (p) => readFileSync(new URL(p, root), "utf8").replaceAll("\r\n", "\n"); // Git on Windows writes \r\n
 const scripts = readdirSync(new URL("js/", root)).filter((n) => n.endsWith(".js")).sort();
 const modules = readdirSync(new URL("backend/", root)).filter((n) => n.endsWith(".js")).sort();
 const code = (text) => text.split("\n").map((l) => l.replace(/(^|\s)\/\/.*$/, "")).join("\n");

@@ -1,5 +1,5 @@
-// Reading HTML the way Python's html.parser does (version 3.12, convert_charrefs=True), so that content.js gives
-// the same result as canvas-app/content.py, broken HTML included. No DOM: this also runs in Node and in a worker.
+// Reading HTML the way Python's html.parser does (version 3.12, convert_charrefs=True), so broken HTML
+// gives the same result every time. No DOM: this also runs in Node and in a worker.
 //
 // One difference: where Python stops with an error on a strange "<![word", this skips it as a comment.
 

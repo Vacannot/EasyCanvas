@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as relevance from "../extension/backend/relevance.js";
-import { differing, noPython, noRealData, python, seeded } from "./parity.js";
+import { differing, expected, seeded } from "./expected.js";
 
 const { suggest, tokens } = relevance;
 const file = (id, name, folder = "", extra = {}) => ({
@@ -88,21 +88,14 @@ test("the names inside zips are used", () => {
 const list = ([words, numbers, years]) => [[...words].sort(), [...numbers].sort((a, b) => a - b), [...years].sort((a,
   b) => a - b)];
 
-test("names: the same as Python", { skip: noPython }, () => {
+test("names: the same as Python", () => {
   const names = ["", null, "a.pdf", "x.PDF", "x.pdf\n", "Uppgiften 12.docx", "LABORATION_3b", "Övning 007",
     "Tenta 2023-08-15", "1899 1900 2100 2101 99 100",
     "ﬁlter ½ x² ①", "İstanbul rapport", "ẞ straße", "\u{1f600} Lab 2 \u{1f600}", "❤\ufe0f Lab-rapport", "a\ufe0fbc",
       "tra\u0308ning Ö", "\u{1d400}bc",
     "ab\u0903cd e\u0301f \u05b0x \u0334y", "한국어 lab", "x m s i", "ex. fl hand ass", "föreläsningsanteckningar",
       "Lösningsförslag.tar.gz", "Ａ４ ｌａｂ"];
-  const theirs = python(`
-import relevance
-def one(n):
-    spelled = {}
-    w, k, y = relevance.tokens(n, spelled)
-    return [[sorted(w), sorted(k), sorted(y)], sorted(spelled.items())]
-out = {"names": [one(n) for n in data], "constants": {k: v for k,
-  v in vars(relevance).items() if k.isupper() and k[0] != "_"}}`, names);
+  const theirs = expected("relevance-names", names);
   names.forEach((name, i) => {
     const spelled = new Map();
     assert.deepEqual([list(tokens(name, spelled)), [...spelled].sort()], theirs.names[i], JSON.stringify(name));
@@ -150,35 +143,13 @@ function madeUpCourses(count) {
   });
 }
 
-const PYTHON = `
-import relevance
-def both(task, graph):
-    return [relevance.suggest(dict(task), graph), relevance.suggest(dict(task), graph, wide=True)]
-`;
 const both = (t, g) => [suggest(t, g), suggest(t, g, true)];
 
-test("made-up courses: the same as Python", { skip: noPython }, () => {
+test("made-up courses: the same as Python", () => {
   const courses = madeUpCourses(1500);
-  const theirs = python(PYTHON + "out = [both(t, g) for t, g in data]", courses);
+  const theirs = expected("relevance", courses);
   const different = differing(courses.map(([t, g]) => both(t, g)), theirs);
   if (different.length) assert.deepEqual(both(...courses[different[0]]),
     theirs[different[0]], `course ${different[0]} of ${different.length}`);
   assert.ok(theirs.filter(([r]) => r.main.length > 1).length > 300, "they do test something");
-});
-
-test("every real task: the same as Python", { skip: noRealData }, (t) => {
-  // Private: only counts and ids may be shown.
-  const real = python(PYTHON + `
-from cache import Cache
-db = real_db()
-class ReadOnly:
-    connect = staticmethod(lambda: db)
-tasks = [dict(r) for r in db.execute("SELECT id, course_id, name, due_at, quiz_id, discussion_id FROM tasks")]
-graphs = {c: Cache.course_graph(ReadOnly, c) for c in {t["course_id"] for t in tasks}}
-out = {"tasks": tasks, "graphs": graphs, "results": [both(t, graphs[t["course_id"]]) for t in tasks]}`);
-  const mine = real.tasks.map((d) => both(d, real.graphs[d.course_id]));
-  const ids = real.tasks.map((d) => d.id);
-  assert.deepEqual(differing(mine, real.results, ids), []);
-  const found = real.results.filter(([, wide]) => wide.all.length).length;
-  t.diagnostic(`${ids.length} real tasks, ${found} with candidates, wide and not: no differences`);
 });

@@ -28,7 +28,7 @@ hr { border: 0; border-top: 1px solid var(--line); }
 .replies { margin-left: 1.2em; padding-left: .8em; border-left: 2px solid var(--line); }
 .deleted { color: var(--muted); font-style: italic; }
 
-/* PowerPoint slides (office.py): one card per slide, notes below */
+/* PowerPoint slides (office.js): one card per slide, notes below */
 body > section { border: 1px solid var(--line); border-radius: 8px; padding: .6em 1em; margin: 0 0 1em; }
 body > section > h6 { margin: 0 0 .4em; font-size: .75rem; color: var(--muted); text-transform: uppercase;
                       letter-spacing: .05em; }
